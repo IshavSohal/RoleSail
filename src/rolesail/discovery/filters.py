@@ -116,7 +116,8 @@ def reconcile_unscored_jobs(
     """Re-evaluate unscored jobs so config changes affect the paid-work queues."""
     search_cfg = search_cfg or config.load_search_config()
     rows = conn.execute(
-        "SELECT url, title, discovery_status, discovery_rejection_reason, discovery_checked_at "
+        "SELECT url, title, discovery_status, discovery_rejection_reason, "
+        "discovery_checked_at, strategy "
         "FROM jobs WHERE fit_score IS NULL "
         "AND tailored_resume_path IS NULL AND applied_at IS NULL "
         "AND COALESCE(strategy, '') != 'external_upload'"
@@ -125,9 +126,18 @@ def reconcile_unscored_jobs(
     accepted = 0
     rejected = 0
     changed = 0
+    # Government boards advertise every public-sector occupation. Their
+    # discovery policy is separate from the tech title allowlist unless the
+    # user opts back in.
+    government_cfg = search_cfg.get("government") or {}
+    government_title_filter = bool(government_cfg.get("title_filter", False))
 
     for row in rows:
-        result = classify_title(row[1], search_cfg)
+        strategy = row[5] or ""
+        if strategy.startswith("government_") and not government_title_filter:
+            result = TitleEligibility(True, "accepted")
+        else:
+            result = classify_title(row[1], search_cfg)
         status = "accepted" if result.accepted else "rejected"
         reason = None if result.accepted else result.reason
         classification_changed = row[2] != status or row[3] != reason

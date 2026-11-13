@@ -472,10 +472,18 @@ DESCRIPTION_SELECTORS = [
     '#job-description',
     '#job_description',
     '#jobDescriptionText',
+    # Prefer the full SmartRecruiters / SuccessFactors body over the shorter
+    # "#st-jobDescription" subsection that only contains the Job Description.
+    '[itemprop="description"]',
+    '.job-sections',
+    '.jobad-main',
+    '.jobdescription',
+    '#st-jobDescription',
     '.job-description',
     '.job_description',
     '[class*="job-description"]',
     '[class*="jobDescription"]',
+    '[class*="jobdescription"]',
     '[data-testid*="description"]',
     '[data-testid="job-description"]',
     '.posting-page .posting-categories + div',
@@ -493,6 +501,60 @@ DESCRIPTION_SELECTORS = [
     'article[class*="job"]',
     '.job-posting-content',
 ]
+
+
+def gc_jobs_external_posting_url(page) -> str | None:
+    """Return the hiring-organization URL from a GC Jobs leave-site interstitial.
+
+    Some federal posters (for example House of Commons on SmartRecruiters, or
+    NRC on SuccessFactors) are only advertised on GC Jobs as a transfer page.
+    Enrichment must follow that link; the interstitial itself has no job text.
+    """
+    current = getattr(page, "url", "") or ""
+    host = (urlparse(current).hostname or "").lower()
+    if "cfp-psc.gc.ca" not in host and "emploisfp-psjobs" not in host:
+        return None
+
+    title = ""
+    try:
+        title = page.title() or ""
+    except Exception:  # noqa: BLE001 - Playwright page wrappers vary in tests and browsers
+        pass
+    title_l = title.casefold()
+    leave_page = "leave the" in title_l and "gc jobs" in title_l
+    if not leave_page:
+        try:
+            main = page.query_selector("main")
+            probe = ((main.inner_text() if main else "") or "")[:3000].casefold()
+        except Exception:  # noqa: BLE001
+            probe = ""
+        leave_page = "leave the" in probe and (
+            "hiring organization" in probe or "service provider" in probe
+        )
+    if not leave_page:
+        return None
+
+    try:
+        links = page.query_selector_all("main a[href]")
+    except Exception:  # noqa: BLE001
+        links = []
+    for link in links:
+        try:
+            href = link.get_attribute("href")
+        except Exception:  # noqa: BLE001
+            href = None
+        if not href or href.startswith("#") or href.lower().startswith("javascript:"):
+            continue
+        absolute = urljoin(current, href)
+        link_host = (urlparse(absolute).hostname or "").lower()
+        if not link_host or link_host == host:
+            continue
+        # Stay on the PSC transfer host / Canada.ca chrome, but allow other
+        # department career sites such as recruitment-recrutement.nrc-cnrc.gc.ca.
+        if link_host.endswith("canada.ca") or "cfp-psc.gc.ca" in link_host:
+            continue
+        return absolute
+    return None
 
 
 def extract_apply_url_deterministic(page) -> str | None:
@@ -747,6 +809,28 @@ def reset_failed_linkedin_descriptions(conn: sqlite3.Connection) -> int:
         "AND full_description IS NULL "
         "AND detail_scraped_at IS NOT NULL "
         "AND detail_error = 'no data extracted'"
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
+def reset_incomplete_gc_jobs_descriptions(conn: sqlite3.Connection) -> int:
+    """Requeue GC Jobs rows enriched from leave-site interstitials only.
+
+    Also clears scores that were produced without a real job description so the
+    next enrich+score pass can rebuild them from the external posting.
+    """
+    cursor = conn.execute(
+        "UPDATE jobs SET full_description = NULL, detail_scraped_at = NULL, "
+        "detail_error = NULL, fit_score = NULL, score_reasoning = NULL, scored_at = NULL "
+        "WHERE strategy = 'government_gc_jobs' "
+        "AND detail_scraped_at IS NOT NULL "
+        "AND ("
+        "  full_description IS NULL "
+        "  OR TRIM(full_description) = '' "
+        "  OR full_description LIKE '%You will leave the GC Jobs Web site%' "
+        "  OR full_description LIKE '%transfer you to the hiring organization%'"
+        ")"
     )
     conn.commit()
     return cursor.rowcount

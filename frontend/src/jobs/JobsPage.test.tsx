@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
 import { MemoryRouter } from 'react-router-dom'
@@ -38,6 +38,35 @@ describe('JobsPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Tailored (1)' }))
     expect((await screen.findAllByText('Frontend Engineer')).length).toBeGreaterThan(0)
     expect(screen.queryByText('Platform Engineer')).not.toBeInTheDocument()
+  })
+
+  it('shows a drafts-ready pill on needs-drafts jobs that already have outreach drafts', async () => {
+    const waiting = {
+      ...baseJob,
+      url: 'https://example.com/jobs/waiting',
+      title: 'Waiting Role',
+      applied: true,
+      applied_at: '2026-10-01T12:00:00+00:00',
+      applied_tab: 'needs_drafts' as const,
+      status: 'Needs drafts',
+    }
+    const ready = {
+      ...waiting,
+      url: 'https://example.com/jobs/ready',
+      title: 'Ready Role',
+      outreach_summary: {
+        batch_id: 'batch-1',
+        status: 'ready_for_review',
+        ready: 2,
+        sent: 0,
+        failed: 0,
+        review_required: true,
+      },
+    }
+    renderPage([waiting, ready])
+    await userEvent.click(await screen.findByRole('button', { name: 'Needs drafts (2)' }))
+    expect(within(screen.getByRole('button', { name: /Ready Role/ })).getByText('Drafts ready')).toBeInTheDocument()
+    expect(within(screen.getByRole('button', { name: /Waiting Role/ })).queryByText('Drafts ready')).not.toBeInTheDocument()
   })
 
   it('searches the current bucket and reports empty results', async () => {

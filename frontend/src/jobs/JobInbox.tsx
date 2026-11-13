@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, logoUrl } from '../api'
 import type { Job, JobBucket } from '../types'
-import { buckets } from './jobViewState'
+import { buckets, hasReadyDrafts } from './jobViewState'
 
 export function JobInbox(props: {
   jobs: Job[]
@@ -62,7 +62,11 @@ function JobRow({ job, selected, onClick }: { job: Job; selected: boolean; onCli
   return (
     <button className={`job-row ${selected ? 'selected' : ''}`} onClick={onClick} aria-current={selected ? 'true' : undefined}>
       <span className="company-avatar">{!logoFailed && <img src={logoUrl(job.url)} alt="" loading="lazy" onError={() => setLogoFailed(true)} />}{logoFailed && initials}</span>
-      <span className="job-row-copy"><strong>{job.title}</strong><small>{job.company}</small><small>{job.posted_label}</small></span>
+      <span className="job-row-copy">
+        <span className="job-row-title"><strong>{job.title}</strong>{hasReadyDrafts(job) && <span className="job-pill">Drafts ready</span>}</span>
+        <small>{job.company}</small>
+        <small>{job.posted_label}</small>
+      </span>
       <span className="job-row-meta"><strong>{job.score ?? '—'}</strong><small>{job.status}</small></span>
     </button>
   )

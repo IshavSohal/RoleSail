@@ -27,6 +27,25 @@ function renderPanel() {
 }
 
 describe('OutreachPanel', () => {
+  it('starts Apollo preparation only after the user confirms the manual action', async () => {
+    let prepareRequest: Record<string, unknown> | undefined
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    server.use(
+      http.get('/api/outreach', () => HttpResponse.json({ error: 'Not found' }, { status: 404 })),
+      http.post('/api/outreach/prepare', async ({ request }) => {
+        prepareRequest = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ batch: { id: 'batch-1', status: 'queued' } }, { status: 202 })
+      }),
+    )
+    renderPanel()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Prepare outreach emails' }))
+
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Apollo enrichment credits'))
+    expect(prepareRequest).toEqual({ job_url: job.url })
+    confirm.mockRestore()
+  })
+
   it('lets a user undo never contact', async () => {
     let status = 'suppressed'
     let requestedRecipient = ''

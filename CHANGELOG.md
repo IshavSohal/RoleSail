@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variable remain compatible, and legacy user data is copied without deleting it.
 
 ### Added
+- Unpacked Manifest V3 Chrome extension for review-gated Greenhouse and generic form filling,
+  with local pairing, deterministic profile mapping, optional Jev classification, per-job
+  answer caching, tailored-resume upload, and explicit applied-status confirmation.
 - React + TypeScript dashboard with live task updates, URL-persisted workspace filters,
   responsive layouts, accessible interactions, and locally bundled PDF previews.
 - `GET /api/jobs` read model for dashboard jobs, artifact availability, tailoring eligibility,
@@ -25,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   posting dates, locations, and available compensation.
 
 ### Changed
+- Outreach drafts cite the chosen accomplishment's most relevant resume metric when one is
+  stated, and drafts whose proof uses numbers absent from the resume or supplied sources are
+  sent back for repair or marked as needing edits.
 - The Python dashboard server now serves fingerprinted, cacheable SPA assets while retaining
   the existing CLI, local-only protections, database, and mutation APIs.
 

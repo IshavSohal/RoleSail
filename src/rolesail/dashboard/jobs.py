@@ -325,8 +325,11 @@ def mark_job_applied(raw_url: str, conn: sqlite3.Connection | None = None) -> di
         (applied_at, url),
     )
     conn.commit()
-    from rolesail.outreach.service import enqueue_for_job
-    outreach = enqueue_for_job(url, conn, reapplied=not bool(row["applied_at"]))
+    from rolesail.outreach.service import get_batch
+
+    # Marking an application must not spend Apollo credits. Outreach batches are
+    # created only by the explicit prepare action in the applied job's Outreach tab.
+    outreach = get_batch(url, conn)
     has_email_draft = conn.execute(
         "SELECT 1 FROM outreach_recipients r "
         "JOIN outreach_batches b ON b.id = r.batch_id "

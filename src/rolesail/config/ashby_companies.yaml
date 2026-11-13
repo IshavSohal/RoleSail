@@ -5,6 +5,7 @@ companies:
   linear: { name: "Linear", board: "linear" }
   cerebras: { name: "Cerebras Systems", board: "cerebras" }
   charta: { name: "Charta Health", board: "chartahealth" }
+  cohere: { name: "Cohere", board: "cohere" }
   color_health: { name: "Color Health", board: "color-health" }
   faros: { name: "Faros", board: "faros-ai" }
   handshake: { name: "Handshake", board: "handshake" }

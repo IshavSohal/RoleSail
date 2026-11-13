@@ -241,6 +241,45 @@ def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
             ON outreach_recipients(batch_id, status);
         CREATE INDEX IF NOT EXISTS idx_outreach_recipients_email
             ON outreach_recipients(email);
+
+        CREATE TABLE IF NOT EXISTS extension_clients (
+            id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_used_at TEXT,
+            revoked_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS application_answers (
+            job_url TEXT NOT NULL,
+            question_key TEXT NOT NULL,
+            question TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            source TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(job_url, question_key),
+            FOREIGN KEY(job_url) REFERENCES jobs(url) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS extension_fill_runs (
+            id TEXT PRIMARY KEY,
+            job_url TEXT,
+            page_url TEXT NOT NULL,
+            ats TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            completed_at TEXT,
+            filled_count INTEGER NOT NULL DEFAULT 0,
+            generated_count INTEGER NOT NULL DEFAULT 0,
+            unresolved_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            FOREIGN KEY(job_url) REFERENCES jobs(url) ON DELETE SET NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_extension_fill_runs_job
+            ON extension_fill_runs(job_url, started_at);
     """)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_llm_usage_created_at ON llm_usage(created_at)"

@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "RoleSail Form Filler",
+  "version": "0.1.0",
+  "description": "Review-gated application form filling from your local RoleSail profile.",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting", "sidePanel", "storage"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "action": {
+    "default_title": "Open RoleSail"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  }
+}

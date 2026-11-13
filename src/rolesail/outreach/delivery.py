@@ -16,6 +16,7 @@ from rolesail.database import get_connection
 from rolesail.outreach.apollo import ApolloClient, ApolloError
 from rolesail.outreach.composition import (
     _flowing_email_body,
+    _require_company_in_subjects,
     _require_valid_reviewed_introductions,
 )
 from rolesail.outreach.repository import _batch_row, get_batch, is_suppressed
@@ -335,7 +336,7 @@ def create_gmail_drafts(
         (batch["id"],),
     ).fetchone():
         raise ValueError("Cancel the remaining Apollo sends before creating Gmail drafts")
-    job = conn.execute("SELECT applied_at FROM jobs WHERE url = ?", (batch["job_url"],)).fetchone()
+    job = conn.execute("SELECT applied_at, company FROM jobs WHERE url = ?", (batch["job_url"],)).fetchone()
     if not job or not job["applied_at"]:
         raise ValueError("The job is no longer marked as applied")
     gmail = gmail or GmailDraftClient()
@@ -385,6 +386,10 @@ def create_gmail_drafts(
         raise ValueError("A selected recipient is no longer eligible for a Gmail draft")
     if any(is_suppressed(selected[item_id]["apollo_person_id"], selected[item_id]["email"], conn) for item_id in ids):
         raise ValueError("A selected recipient is suppressed")
+    _require_company_in_subjects(
+        str(job["company"] or ""),
+        [edit for edit in edits if selected[edit[0]]["status"] != "drafted"],
+    )
     _require_valid_reviewed_introductions(edits)
 
     conn.execute("SAVEPOINT gmail_draft_approval")
@@ -501,6 +506,9 @@ def approve_batch(
         (batch["id"],),
     ).fetchone():
         raise ValueError("This batch uses Gmail drafts and cannot be sent through Apollo")
+    job = conn.execute("SELECT company FROM jobs WHERE url = ?", (batch["job_url"],)).fetchone()
+    if not job:
+        raise ValueError("The outreach job no longer exists")
     normalized_edits: list[tuple[str, str, str]] = []
     for edit in recipients:
         if not isinstance(edit, dict) or not edit.get("id"):
@@ -513,6 +521,7 @@ def approve_batch(
     selected_ids = [item[0] for item in normalized_edits]
     if len(set(selected_ids)) != len(selected_ids):
         raise ValueError("A recipient can only be selected once")
+    _require_company_in_subjects(str(job["company"] or ""), normalized_edits)
     _require_valid_reviewed_introductions(normalized_edits)
     settings = schedule_settings()
     conn.execute("SAVEPOINT approve_outreach")

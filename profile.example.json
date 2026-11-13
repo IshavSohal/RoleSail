@@ -71,6 +71,22 @@
     "veteran_status": "I am not a protected veteran",
     "disability_status": "I do not wish to answer"
   },
+  "application": {
+    "autofill_eeo": false,
+    "citizenship": "",
+    "security_clearance": "",
+    "willing_to_relocate": false,
+    "relocation_notes": "",
+    "employment_history": [
+      {"company": "Company A", "title": "Software Engineer", "start_date": "2022-06", "end_date": "Present"}
+    ],
+    "education_history": [
+      {"school": "Your University", "degree": "Bachelor's Degree", "discipline": "Computer Science", "end_date": "2022"}
+    ],
+    "writing_samples": [
+      "A short application answer written in your natural voice."
+    ]
+  },
   "outreach": {
     "signature": "YOUR_PREFERRED_NAME",
     "writing_samples": [

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,7 @@ LEADER_WORDS = ("chief", "vice president", "vp ", "head of", "director")
 MANAGER_WORDS = ("manager", "lead")
 REMOTE_ONLY_WORDS = ("remote", "anywhere", "work from home", "wfh", "distributed")
 RETRY_DELAYS_MINUTES = (5, 30, 120)
+MAX_MASTER_RESUME_CONTEXT_CHARS = 20_000
 PROHIBITED_PHRASES = (
     "i hope this email finds you well",
     "i came across your profile",
@@ -42,6 +44,7 @@ PROHIBITED_PHRASES = (
     "unique opportunity",
     "leverage",
     "synergy",
+    "so i applied",
     "act now",
     "limited time",
     "guaranteed",
@@ -65,6 +68,49 @@ def enabled() -> bool:
     return os.environ.get("OUTREACH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _master_resume_context(profile: dict) -> str:
+    """Load the master resume and remove contact details before an LLM request."""
+    path = config.RESUME_TEX_PATH if config.RESUME_TEX_PATH.exists() else config.RESUME_PATH
+    if not path.exists():
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        log.warning("Could not load master resume for outreach: %s", exc)
+        return ""
+
+    personal = profile.get("personal") or {}
+    for key in (
+        "email",
+        "phone",
+        "address",
+        "postal_code",
+        "linkedin_url",
+        "github_url",
+        "portfolio_url",
+        "website_url",
+    ):
+        value = str(personal.get(key) or "").strip()
+        if value:
+            text = re.sub(re.escape(value), f"[redacted {key}]", text, flags=re.IGNORECASE)
+
+    text = re.sub(
+        r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}(?![\w.-])",
+        "[redacted email]",
+        text,
+    )
+    text = re.sub(r"https?://[^\s{}]+", "[redacted URL]", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(?<![\w-])(?:\+?1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}(?!\w)",
+        "[redacted phone]",
+        text,
+    )
+    text = text.strip()
+    if len(text) > MAX_MASTER_RESUME_CONTEXT_CHARS:
+        text = f"{text[:MAX_MASTER_RESUME_CONTEXT_CHARS].rstrip()}\n[resume truncated]"
+    return text
+
+
 def enqueue_for_job(
     job_url: str,
     conn: sqlite3.Connection | None = None,
@@ -86,9 +132,12 @@ def enqueue_for_job(
         (batch_id, job_url, now, now),
     )
     existing = conn.execute(
-        "SELECT id, status FROM outreach_batches WHERE job_url = ?", (job_url,)
+        "SELECT id, status, updated_at FROM outreach_batches WHERE job_url = ?", (job_url,)
     ).fetchone()
-    if reapplied and existing and existing["status"] == "cancelled":
+    applied_at = _parse_timestamp(row["applied_at"])
+    cancelled_at = _parse_timestamp(existing["updated_at"]) if existing else None
+    was_reapplied = bool(applied_at and cancelled_at and applied_at > cancelled_at)
+    if (reapplied or was_reapplied) and existing and existing["status"] == "cancelled":
         started = conn.execute(
             "SELECT 1 FROM outreach_recipients WHERE batch_id = ? AND "
             "(status IN ('sending', 'sent', 'drafting', 'drafted') "
@@ -210,6 +259,7 @@ def prepare_batch(
             raise ValueError("The job is not marked as applied")
         job = dict(job_row)
         profile = config.load_profile()
+        master_resume = _master_resume_context(profile)
         apollo = apollo or ApolloClient()
         organization, domain = _resolve_organization(job, apollo)
         if not organization:
@@ -295,7 +345,17 @@ def prepare_batch(
                 "email": email,
                 "email_status": email_status,
             })
-        messages = _generate_messages(job, eligible, research, profile) if eligible else []
+        messages = (
+            _generate_messages(
+                job,
+                eligible,
+                research,
+                profile,
+                master_resume=master_resume,
+            )
+            if eligible
+            else []
+        )
         if not messages:
             raise ValueError("No relevant employees with verified work emails were available")
 
@@ -478,12 +538,14 @@ def redraft_batch(
         for row in editable_rows
     ]
     try:
+        profile = config.load_profile()
         messages = _generate_messages(
             dict(job_row),
             recipients,
             _loads(batch["company_research_json"], {}),
-            config.load_profile(),
+            profile,
             feedback,
+            master_resume=_master_resume_context(profile),
         )
         by_person_id = {
             str(item.get("person_id")): item for item in messages if isinstance(item, dict)

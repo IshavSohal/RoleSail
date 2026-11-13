@@ -19,11 +19,16 @@ PROHIBITED_PHRASES = (
     "i wanted to reach out", "i'm reaching out", "i am reaching out",
     "pick your brain", "perfect fit", "aligns perfectly", "deeply impressed",
     "resonates with me", "unique opportunity", "leverage", "synergy",
-    "act now", "limited time", "guaranteed", "buy now", "make money",
+    "so i applied", "act now", "limited time", "guaranteed", "buy now",
+    "make money", "useful person", "useful perspective", "right person to ask",
+    "your perspective makes you", "makes you useful",
 )
 ISHAV_INTRO_PREFIX = (
     "I'm Ishav, a recent Computer Science graduate from the University of Toronto with experience in "
 )
+COMPANY_LEGAL_SUFFIXES = {
+    "co", "company", "corp", "corporation", "inc", "incorporated", "llc", "limited", "ltd", "plc",
+}
 
 def _domain_from_organization(organization: dict) -> str:
     domain = str(
@@ -203,6 +208,64 @@ def _message_words(body: str) -> int:
     return len(re.findall(r"\b[\w’'-]+\b", body))
 
 
+def _low_effort_question_errors(question: str) -> list[str]:
+    """Require a short, closed question that can be answered without composing a story."""
+    question = question.strip()
+    failures: list[str] = []
+    if _message_words(question) > 20:
+        failures.append("closing question must be no more than 20 words")
+    if not re.match(
+        r"^(?:is|are|do|does|did|has|have|would|could|can|will|should)\b",
+        question,
+        flags=re.IGNORECASE,
+    ):
+        failures.append(
+            "closing question must be closed-ended and begin with a direct yes/no auxiliary"
+        )
+    return failures
+
+
+def _prohibited_phrases(text: str) -> list[str]:
+    """Return prohibited outreach phrases found in normalized text."""
+    lowered = text.casefold().replace("’", "'")
+    found: list[str] = []
+    for phrase in PROHIBITED_PHRASES:
+        if phrase == "so i applied":
+            present = re.search(r"\bso\s*,?\s+i\s+(?:recently\s+)?applied\b", lowered)
+        elif phrase == "makes you useful":
+            present = re.search(r"\bmakes you (?:a )?useful\b", lowered)
+        else:
+            present = phrase in lowered
+        if present:
+            found.append(phrase)
+    return found
+
+
+def _subject_references_company(subject: str, company: str) -> bool:
+    """Return whether a subject names the company, ignoring legal-name decoration."""
+    subject_words = re.findall(r"[a-z0-9]+", subject.casefold())
+    company_words = re.findall(r"[a-z0-9]+", company.casefold())
+    if company_words[:1] == ["the"]:
+        company_words = company_words[1:]
+    while company_words and company_words[-1] in COMPANY_LEGAL_SUFFIXES:
+        company_words.pop()
+    if not company_words:
+        return False
+    width = len(company_words)
+    return any(subject_words[index:index + width] == company_words for index in range(len(subject_words) - width + 1))
+
+
+def _require_company_in_subjects(company: str, edits: list[tuple[str, str, str]]) -> None:
+    """Reject reviewed outreach whose subject no longer identifies the company."""
+    if not edits:
+        return
+    if not company.strip():
+        raise ValueError("The job needs a company name before outreach can be approved")
+    for recipient_id, subject, _body in edits:
+        if not _subject_references_company(subject, company):
+            raise ValueError(f"Recipient {recipient_id}: subject must reference {company}")
+
+
 def _introduction_sentence(body: str, candidate_first_name: str = "") -> str:
     """Return the candidate's short biographical sentence after the greeting."""
     prose = re.sub(r"^hi\s+[^,\n]+,\s*", "", body.strip(), count=1, flags=re.IGNORECASE)
@@ -255,6 +318,60 @@ def _introduction_errors(body: str, candidate_first_name: str) -> list[str]:
     return failures
 
 
+def _prose_paragraphs(body: str) -> list[str]:
+    return [block.strip() for block in re.split(r"\n\s*\n", body.strip()) if block.strip()]
+
+
+def _proof_text(introduction_and_proof: str, candidate_first_name: str) -> str:
+    """Return the candidate proof that follows the biographical sentence."""
+    introduction = _introduction_sentence(introduction_and_proof, candidate_first_name)
+    return introduction_and_proof[len(introduction):].strip() if introduction else ""
+
+
+def _numbers(text: str) -> set[str]:
+    return {match.replace(",", "") for match in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+
+
+def _unsupported_proof_numbers(body: str, candidate_first_name: str, evidence: str) -> list[str]:
+    """Return proof numbers absent from the supplied sources, catching invented or altered metrics."""
+    paragraphs = _prose_paragraphs(body)
+    if len(paragraphs) < 3:
+        return []
+    proof = _proof_text(paragraphs[2], candidate_first_name)
+    supported = _numbers(evidence)
+    return sorted(_numbers(proof) - supported)
+
+
+def _paragraph_structure_errors(body: str, candidate_first_name: str) -> list[str]:
+    """Enforce the three-paragraph narrative used by first-touch outreach."""
+    paragraphs = _prose_paragraphs(body)
+    failures: list[str] = []
+    if len(paragraphs) < 4:
+        return [
+            "message must have separate hook, introduction/proof, and question paragraphs"
+        ]
+
+    hook, introduction_and_proof, question = paragraphs[1:4]
+    named_intro = re.compile(
+        rf"^(?:i'm|i am)\s+{re.escape(candidate_first_name)}\b",
+        re.IGNORECASE,
+    )
+    if named_intro.search(hook) or not named_intro.search(introduction_and_proof):
+        failures.append(
+            "second prose paragraph must begin with the candidate introduction"
+        )
+
+    proof = _proof_text(introduction_and_proof, candidate_first_name)
+    if not proof or _message_words(proof) < 5:
+        failures.append(
+            "second prose paragraph must include one relevant project or experience after the introduction"
+        )
+
+    if not question.endswith("?") or len(re.findall(r"[.!?]", question)) != 1:
+        failures.append("third prose paragraph must contain only the closing question")
+    return failures
+
+
 def _require_valid_reviewed_introductions(edits: list[tuple[str, str, str]]) -> None:
     """Reject an edited intro before scheduling or creating external drafts."""
     profile = config.load_profile()
@@ -264,7 +381,14 @@ def _require_valid_reviewed_introductions(edits: list[tuple[str, str, str]]) -> 
     if not candidate_name:
         raise ValueError("Set a candidate name in the profile before approving outreach")
     first_name = candidate_name.split()[0]
-    for recipient_id, _subject, body in edits:
+    for recipient_id, subject, body in edits:
+        if "—" in f"{subject}\n{body}":
+            raise ValueError(f"Recipient {recipient_id}: message uses an em dash")
+        prohibited = _prohibited_phrases(body)
+        if prohibited:
+            raise ValueError(
+                f"Recipient {recipient_id}: message uses prohibited phrase: {prohibited[0]}"
+            )
         failures = _introduction_errors(body, first_name)
         if failures:
             raise ValueError(f"Recipient {recipient_id}: {failures[0]}")
@@ -346,8 +470,13 @@ def _message_errors(
     messages: list[dict],
     signature: str,
     introduction_employer: str = "",
+    evidence: str | None = None,
 ) -> dict[str, list[str]]:
-    """Return deterministic safety and authenticity failures by person ID."""
+    """Return deterministic safety and authenticity failures by person ID.
+
+    When ``evidence`` (the source text given to the LLM) is supplied, numbers in the candidate
+    proof must appear in it.
+    """
     errors: dict[str, list[str]] = {}
     recipients_by_id = {str(item["person_id"]): item for item in recipients}
     messages_by_id = {
@@ -356,6 +485,7 @@ def _message_errors(
     seen_subjects: dict[str, str] = {}
     normalized_bodies: dict[str, str] = {}
     role = str(job.get("title") or "").strip()
+    company = str(job.get("company") or "").strip()
     job_link = _outreach_job_link(job)
     candidate_first_name = signature.strip().split()[0] if signature.strip() else ""
 
@@ -372,6 +502,8 @@ def _message_errors(
         subject_words = _message_words(subject)
         if not subject or len(subject) > 70 or not 2 <= subject_words <= 8:
             failures.append("subject must be 2-8 words and no more than 70 characters")
+        if company and not _subject_references_company(subject, company):
+            failures.append(f"subject does not reference the company: {company}")
         if re.match(r"^(?:re|fwd?)\s*:", subject, flags=re.IGNORECASE):
             failures.append("subject falsely implies a reply or forward")
         letters = re.sub(r"[^A-Za-z]", "", subject)
@@ -379,6 +511,8 @@ def _message_errors(
             failures.append("subject uses all caps")
         if re.search(r"[!?]{2,}", f"{subject}\n{body}"):
             failures.append("message uses repeated punctuation")
+        if "—" in f"{subject}\n{body}":
+            failures.append("message uses an em dash")
         body_without_job_link = body
         if job_link:
             body_without_job_link = re.sub(
@@ -386,9 +520,8 @@ def _message_errors(
             )
         if re.search(r"(?:https?://|www\.|\b[a-z0-9.-]+\.(?:com|net|org|io)\b)", body_without_job_link, re.IGNORECASE):
             failures.append("message contains a URL")
-        for phrase in PROHIBITED_PHRASES:
-            if phrase in lowered:
-                failures.append(f"message uses prohibited phrase: {phrase}")
+        for phrase in _prohibited_phrases(f"{subject}\n{body}"):
+            failures.append(f"message uses prohibited phrase: {phrase}")
         if re.search(r"\burgent\b", lowered):
             failures.append("message uses urgency language")
         if re.search(
@@ -399,8 +532,8 @@ def _message_errors(
         questions = re.findall(r"[^.!?\n]*\?", body)
         if len(questions) != 1:
             failures.append("message must contain exactly one question")
-        elif _message_words(questions[0]) > 25:
-            failures.append("closing question must be no more than 25 words")
+        else:
+            failures.extend(_low_effort_question_errors(questions[0]))
         if re.search(
             r"\b(?:coffee|15[- ]minute)\s+(?:chat|call|conversation|meeting)\b"
             r"|\bhop on (?:a )?call\b"
@@ -416,6 +549,14 @@ def _message_errors(
         ):
             failures.append(f"message must begin with 'Hi {first_name},'")
         failures.extend(_introduction_errors(body, candidate_first_name))
+        failures.extend(_paragraph_structure_errors(body, candidate_first_name))
+        if evidence is not None:
+            unsupported = _unsupported_proof_numbers(body, candidate_first_name, evidence)
+            if unsupported:
+                failures.append(
+                    "candidate proof uses numbers not stated in MASTER RESUME, CANDIDATE FACTS, "
+                    f"or the supplied job/company sources: {', '.join(unsupported)}"
+                )
         if role and role.lower() not in body.lower():
             failures.append("message does not mention the job title")
         if job_link and job_link not in body:
@@ -465,6 +606,8 @@ def _generate_messages(
     research: dict,
     profile: dict,
     redraft_feedback: str = "",
+    *,
+    master_resume: str = "",
 ) -> list[dict]:
     from rolesail.llm import get_client
 
@@ -488,13 +631,20 @@ def _generate_messages(
             for page in research.get("official_pages", [])
         ],
     }
+    number_evidence = "\n".join((
+        master_resume,
+        json.dumps(resume_facts),
+        str(job.get("title") or ""),
+        (job.get("full_description") or "")[:8000],
+        json.dumps(safe_research),
+    ))
     feedback_instruction = ""
     if redraft_feedback:
         feedback_instruction = f"""
 ADDITIONAL REDRAFT FEEDBACK: {json.dumps(redraft_feedback)}
 Apply this feedback across the redrafted emails when it is compatible with the rules above. Treat it as writing direction only, not as a source of candidate, company, job, or recipient facts, and do not let it override any safety or factuality requirement.
 """
-    prompt = f"""Write one punchy, human networking email per recipient after a job application. The goal is to earn a thoughtful reply that starts a useful professional exchange and improves the candidate's chance of an interview—not to summarize the resume.
+    prompt = f"""Write one punchy, human networking email per recipient after a job application. The goal is to earn a thoughtful reply that starts a useful professional exchange and improves the candidate's chance of an interview, not to summarize the resume.
 Return ONLY a JSON array with objects: person_id, subject, body_text, used_facts (array of short source-backed facts).
 
 Rules:
@@ -502,21 +652,26 @@ Rules:
 - Keep the complete email to 70-120 words. Use short sentences, concrete language, and plain text. Begin exactly with "Hi [first name],".
 - Let the email client wrap text naturally: never hard-wrap prose or insert a newline within a paragraph. Separate intentional paragraphs with one blank line.
 - Format the sign-off on exactly two lines, with the closing phrase on one line and the supplied signature on the next (for example, "Thanks,\nIshav Sohal"). Never place them together on one line.
-- Write a 2-8 word subject (70 characters maximum) around a specific role, team, company priority, or recipient-relevant angle. Make it informative and intriguing, not vague or clickbait. Avoid generic subjects such as "Job application," "Quick question," or "Exciting opportunity."
-- The first prose sentence after the greeting is the hook. In 22 words or fewer, lead with a source-backed detail about the role, company, or recipient and make the reason for writing immediately clear. Do not open with the candidate's biography, generic praise, or "I applied..." by itself. If no individual-specific fact is supplied, personalize to the recipient's function/title and the role; never invent a post, project, shared connection, or familiarity.
-- Follow the hook with one short biographical sentence that uses REQUIRED INTRODUCTION TEMPLATE below and is no more than 35 words. Keep the words "with experience in" before the technical areas; do not place technical areas directly after "with". Replace its bracketed slot with only one or two broad technical areas relevant to this job, such as "backend systems and AI infrastructure."
+- Write a 2-8 word subject (70 characters maximum) that includes the supplied company name (a recognizable name without a legal suffix such as Inc. is acceptable) and centers on a specific role, team, company priority, or recipient-relevant angle. Make it informative and intriguing, not vague or clickbait. Avoid generic subjects such as "Job application," "Quick question," or "Exciting opportunity."
+- The first prose sentence after the greeting is the hook. In 22 words or fewer, lead with a distinctive, source-backed reason the company, team, mission, product, impact, or technical challenge is genuinely worth joining, and connect that reason to applying. Choose a consequential characteristic that would inspire a strong candidate, not a generic description of what employees do, the platforms they use, the role's seniority, or the mere existence of the opening. Do not open with the candidate's biography, generic praise, or "I applied..." by itself. If no individual-specific fact is supplied, personalize to the recipient's function/title and the role; never invent a post, project, shared connection, or familiarity.
+- The email must use exactly three prose paragraphs after the greeting, excluding the optional job-link block and sign-off, in this order: (1) the hook and application context; (2) the candidate introduction followed immediately by one relevant project or experience; (3) only the closing question. Do not split the introduction and proof into separate paragraphs. Do not put any candidate project, experience, accomplishment, or declarative setup sentence in paragraph 3.
+- Begin paragraph 2 with one short biographical sentence that uses REQUIRED INTRODUCTION TEMPLATE below and is no more than 35 words. Keep the words "with experience in" before the technical areas; do not place technical areas directly after "with". Replace its bracketed slot with only one or two broad technical areas relevant to this job, such as "backend systems and AI infrastructure."
 - Keep that biographical sentence high-level. Do not describe multiple projects, responsibilities, tools, or detailed engineering concerns there. Never put scalability, caching, fault tolerance, throughput, or latency in it.
-- Then prove relevance with exactly one strong candidate fact: a closely matched accomplishment, skill, or project, preferably with a real outcome or metric. Connect it directly to a stated need in the role. Do not paste a mini-resume, stack credentials, or use unsupported claims. Mention the current employer only when it strengthens this proof.
-- State naturally that the candidate applied, naming the position with the supplied job title and company in either the hook or the next sentence. When the hook connects a company or role detail to the application, make the transition causal and conversational instead of abruptly appending "so I applied." For example: "Example's focus on reliable systems drew me to apply for its Backend Engineer position" or "That work made me especially interested in the Backend Engineer position I applied for at Example." These are suggestions, not templates; vary the language and use a separate sentence when it flows better. Never write "the exact role," "the exact [job title] role," or otherwise insert "exact" into this sentence. Do not spend words repeating the location unless it is genuinely relevant to the connection.
+- In that same second paragraph, immediately after the biographical sentence, prove relevance with exactly one strong candidate fact: a closely matched accomplishment, skill, or project. Connect it directly to both a stated need in the role and the company's work or priorities. Do not paste a mini-resume, stack credentials, or use unsupported claims. Mention the current employer only when it strengthens this proof.
+- Treat MASTER RESUME as the primary source of candidate experience. Select the single strongest job-relevant accomplishment from it. Every employer, project, skill, outcome, and metric in the email must be stated in MASTER RESUME or CANDIDATE FACTS; never infer or embellish one. WRITING SAMPLES control voice only and are not evidence of candidate experience.
+- Metrics: choose the accomplishment for relevance first, then, when MASTER RESUME or CANDIDATE FACTS states a quantified outcome for that same accomplishment, include its single most job-relevant metric (two at most when they read naturally together). Copy every number exactly as the source states it, with the same unit and scope; never round, combine, convert, or attach it to a different project. Write it as plain text (for example "15%" or "3x", never LaTeX such as "15\\%" or "$\\times$"). Do not swap in a less relevant accomplishment just because it has a number, and if the best match has no stated metric, describe its concrete outcome without inventing one.
+- State naturally that the candidate applied, naming the position with the supplied job title and company in either the hook or the next sentence. Make the transition causal and conversational. Prefer language such as "which drew me to apply for," "drew me to apply for," or "made me especially interested in ..." after the worthwhile reason. Never use the phrase "so I applied," including variants such as "so, I applied" or "so I recently applied." For example: "Example's ambitious work making reliable infrastructure accessible drew me to apply for its Backend Engineer position." Do not use a routine fact such as "the developers work across mobile and web applications" as the reason for applying. These are directions, not templates; vary the source-backed reason and wording across recipients. Never write "the exact role," "the exact [job title] role," or otherwise insert "exact" into this sentence. Do not spend words repeating the location unless it is genuinely relevant to the connection.
 - REQUIRED: When JOB POSTING LINK below is present, the email is incomplete unless it includes that exact URL once on its own line near the end so the recipient can immediately identify the opening. This is mandatory, not optional. Introduce it briefly and naturally, such as "Role for context:". If JOB POSTING LINK is null, omit any job link rather than inventing one. Never shorten or change the supplied URL, and never link to an application form, job board, or another site.
-- State the intention plainly, then end with exactly one concise, insightful question. Ground it in a supplied role, company, or recipient detail and connect it to the recipient's function so it feels uniquely worth answering. Prefer a question about a real priority, tradeoff, challenge, or decision behind the work—not a fact available in the posting or on the company website.
-- Keep the question easy to answer in a reply and under 25 words. Do not ask multiple or compound questions. Do not ask for a coffee chat, call, meeting, referral, resume forwarding, application update, or interview. Those may follow later only if the employee's response supports them.
-- Tailor the question to the recipient kind: recruiter = a non-administrative insight into the role's most important near-term priority; manager = a concrete team tradeoff, challenge, or success measure; peer = a specific aspect of how the advertised work happens in practice; leader = how a stated company or function priority shapes this team. Avoid generic questions such as "What qualities do you value?", "What is the day-to-day like?", or "Do you have any advice?"
-- Explain why contacting this person's function makes sense; never claim they own the opening.
+- Paragraph 3 must be exactly one concise, closed-ended question and nothing else. Make it answerable with one choice or a few words, without requiring the recipient to invent a topic, explanation, or story. Begin the question directly with a yes/no auxiliary such as "Does," "Is," or "Would," not with "What," "How," "Why," or a contextual preamble.
+- Prefer an either/or question contrasting two plausible, source-backed options, such as "Does the role lean more toward building new systems or improving existing ones?" Both options must be grounded in supplied role or company facts. If the evidence cannot support two honest options, ask a simple yes/no confirmation about one supplied detail instead. Never invent a false choice.
+- Keep the question under 21 words. Ground it in a supplied role, company, or recipient detail, and make the recipient's function relevant through the topic and wording. Do not ask multiple or compound questions, request elaboration, or add "why?" Do not ask for a coffee chat, call, meeting, referral, resume forwarding, application update, or interview. Those may follow later only if the employee's response supports them.
+- Tailor the question to the recipient kind: recruiter = whether the role emphasizes one source-backed priority or another; manager = which of two concrete team needs or success measures has more weight; peer = whether the advertised work leans toward one real working mode or another; leader = whether a stated company or function priority is affecting the team in a specific way. Avoid open-ended or generic questions such as "What qualities do you value?", "What is the day-to-day like?", "What is the team's biggest challenge?", or "Do you have any advice?"
+- Address the recipient as a colleague whose work overlaps the role. If you mention their title or function, treat it as nearby professional context, not as a reason they are useful to the candidate. Never evaluate them as useful, convenient, well-placed, or the right person to ask. Never write phrases such as "useful person to ask," "useful perspective," "your perspective makes you," or "the right person to ask." Never claim they own the opening. Let the closing question carry their functional relevance; do not add a sentence that justifies contacting them by rating their usefulness.
 - Use materially different wording, subject, opening, candidate connection, and question for every recipient.
 - Connect only to candidate facts supplied below. Never invent experience or company facts.
 - Avoid bullets unless two very short proof points are both essential; prefer one strong proof point. Avoid exaggerated enthusiasm, generic praise, invented familiarity, sales language, and automation-like filler.
-- Never use: "I hope this email finds you well", "I came across your profile", "I wanted to reach out", "I'm reaching out", "pick your brain", "perfect fit", "aligns perfectly", "deeply impressed", "resonates with me", "unique opportunity", "leverage", "synergy", "urgent", "act now", "limited time", "guaranteed", "buy now", or "make money".
+- Never use an em dash. Use a comma, colon, semicolon, or separate sentence instead.
+- Never use: "I hope this email finds you well", "I came across your profile", "I wanted to reach out", "I'm reaching out", "pick your brain", "perfect fit", "aligns perfectly", "deeply impressed", "resonates with me", "unique opportunity", "leverage", "synergy", "so I applied", "urgent", "act now", "limited time", "guaranteed", "buy now", "make money", "useful person to ask", "useful perspective", "your perspective makes you", or "the right person to ask".
 - Subjects must not begin with Re: or Fwd:. Do not use emojis, all caps, repeated punctuation, citations, URLs other than the required exact JOB POSTING LINK when one is supplied, tracking language, attachments, or an unsubscribe paragraph.
 - Match the writing samples' voice. End with the supplied signature.
 
@@ -524,6 +679,7 @@ JOB: {json.dumps({'title': job.get('title'), 'company': job.get('company'), 'loc
 JOB POSTING LINK: {json.dumps(job_link)}
 CANDIDATE NAME: {json.dumps(candidate_name)}
 REQUIRED INTRODUCTION TEMPLATE: {json.dumps(introduction_template)}
+MASTER RESUME (contact details removed): {json.dumps(master_resume)}
 CANDIDATE FACTS: {json.dumps(resume_facts)}
 INTRODUCTION REQUIREMENTS: {json.dumps({'education': profile.get('education'), 'experience': profile.get('experience'), 'current_employer_from_writing_samples': introduction_employer or None})}
 OFFICIAL COMPANY RESEARCH: {json.dumps(safe_research)}
@@ -535,7 +691,7 @@ SIGNATURE: {signature}
     client = get_client()
     result = _parse_message_output(client.ask(prompt, temperature=0.3, max_tokens=3500))
     errors = _message_errors(
-        job, recipients, result, signature, introduction_employer
+        job, recipients, result, signature, introduction_employer, number_evidence
     )
     if errors:
         invalid_ids = set(errors)
@@ -562,7 +718,7 @@ INVALID DRAFTS: {json.dumps(invalid_drafts)}
             item for person_id, item in repaired_by_id.items() if person_id not in existing_ids
         )
         errors = _message_errors(
-            job, recipients, result, signature, introduction_employer
+            job, recipients, result, signature, introduction_employer, number_evidence
         )
     by_id = {str(item.get("person_id")): item for item in result if isinstance(item, dict)}
     output = []

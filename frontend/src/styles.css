@@ -20,6 +20,7 @@
   --warning: #9a6700;
   --warning-soft: #fff8db;
   --success: #067647;
+  --success-soft: #e8f8ef;
   --sidebar: #111827;
   --sidebar-text: #d7dee7;
   --shadow: 0 8px 28px rgb(15 23 42 / .08);
@@ -43,6 +44,7 @@
   --warning: #ffd97a;
   --warning-soft: #382d0b;
   --success: #63d9a5;
+  --success-soft: #123226;
   --sidebar: #080c12;
   --sidebar-text: #d7dee7;
   --shadow: none;
@@ -138,8 +140,11 @@ input:disabled, textarea:disabled, select:disabled { opacity: .65; background: v
 .company-avatar { width: 40px; height: 40px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); border-radius: .55rem; background: white; color: #344054; font-size: .75rem; font-weight: 750; }
 .company-avatar img { width: 100%; height: 100%; object-fit: contain; }
 .job-row-copy, .job-row-meta { min-width: 0; display: grid; gap: .17rem; }
+.job-row-title { display: flex; align-items: center; gap: .35rem; min-width: 0; }
 .job-row-copy strong, .job-row-copy small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.job-row-title strong { min-width: 0; }
 .job-row-copy strong { font-size: .82rem; }
+.job-pill { flex: none; padding: .05rem .38rem; border-radius: 999px; color: var(--success); background: var(--success-soft); border: 1px solid color-mix(in srgb, var(--success), transparent 55%); font-size: .6rem; font-weight: 700; line-height: 1.4; letter-spacing: .01em; }
 .job-row-copy small, .job-row-meta small { color: var(--muted); font-size: .68rem; }
 .job-row-meta { text-align: right; }
 .job-row-meta strong { color: var(--primary); }

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>RoleSail</title>
+    <link rel="stylesheet" href="sidepanel.css">
+  </head>
+  <body>
+    <main>
+      <header><span class="mark">R</span><div><h1>RoleSail</h1><p>Application form assistant</p></div></header>
+      <section id="connection" class="card">
+        <h2>Connect</h2>
+        <label>Dashboard address<input id="backend" value="http://127.0.0.1:8765" inputmode="url"></label>
+        <label>Pairing code<input id="pairing-code" maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="000000"></label>
+        <button id="pair">Pair extension</button>
+        <p class="hint">Generate a code in RoleSail under Profile → Browser extension.</p>
+      </section>
+      <section id="controls" class="card" hidden>
+        <div class="status-row"><span id="connection-dot" class="dot"></span><span id="connection-label">Connected</span><button id="disconnect" class="link">Disconnect</button></div>
+        <button id="fill" class="primary">Fill this page</button>
+        <p class="hint">RoleSail never presses Next or Submit. Review every value before continuing.</p>
+      </section>
+      <section id="result" class="card" hidden>
+        <h2 id="job-title">Fill result</h2>
+        <div id="counts" class="counts"></div>
+        <div id="warnings"></div>
+        <div id="generated" hidden><h3>Review generated answers</h3><p>Generated fields are filled and outlined in amber on the page.</p></div>
+        <button id="mark-applied" hidden>Mark applied in RoleSail</button>
+      </section>
+      <p id="message" role="status"></p>
+    </main>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

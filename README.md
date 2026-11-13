@@ -132,6 +132,7 @@ API keys and runtime config: `GEMINI_API_KEY`, `LLM_MODEL`, `LLM_RPM`, `LLM_TPM`
 - `config/ashby_companies.yaml` - Ashby public job-board registry
 - `config/lever_companies.yaml` - Lever public job-board registry (global and EU)
 - `config/sites.yaml` - Direct career sites (30+), blocked sites, base URLs, manual ATS domains
+- `config/government_sources.yaml` - Canadian federal, provincial, territorial, and municipal job portals
 - `config/searches.example.yaml` - Example search configuration
 
 Set `STARTUP_JOBS_API_KEY` in `~/.rolesail/.env` to add recent listings from
@@ -146,7 +147,7 @@ its listings can still be added individually through the dashboard.
 ## How Stages Work
 
 ### Discover
-Queries Indeed, LinkedIn, Glassdoor, ZipRecruiter, Google Jobs via JobSpy. Scrapes configured Workday, Greenhouse, Ashby, and Lever employer portals, plus proprietary big-tech career sites. Deduplicates by URL.
+Queries Indeed, LinkedIn, Glassdoor, ZipRecruiter, Google Jobs via JobSpy. Scrapes configured Workday, Greenhouse, Ashby, and Lever employer portals, plus proprietary big-tech career sites. Also reads Canadian government career portals: GC Jobs for the federal public service, each provincial or territorial public-service board that publishes a stable listing, CivicJobs for local government, and the large municipal boards that post on their own sites. One portal covers every department or ministry that advertises there. Government openings are kept across occupations; set `government.title_filter: true` in `searches.yaml` to apply the usual title allowlist instead. Deduplicates by URL.
 
 ### Enrich
 Visits each job URL and extracts the full description. 3-tier cascade: JSON-LD structured data, then CSS selector patterns, then AI-powered extraction for unknown layouts.
@@ -165,6 +166,12 @@ Writes a targeted cover letter per job referencing the specific company, role, a
 
 ### Auto-Apply
 Claude Code launches a Chrome instance, navigates to each application page, detects the form type, fills personal information and work history, uploads the tailored resume and cover letter, answers screening questions with AI, and submits. A live dashboard shows progress in real-time.
+
+### Review-gated Chrome extension
+
+RoleSail also includes a lower-cost, user-controlled form filler in [`extension/`](extension/README.md). Start `rolesail dashboard`, load that directory as an unpacked extension from `chrome://extensions`, and pair it from **Profile → Browser extension**. On an application page, open the RoleSail side panel and choose **Fill this page**.
+
+The extension handles Greenhouse and generic top-level HTML forms. It first uses deterministic profile mappings, optionally uses Jev for unresolved field classification when `TYPESAFE_API_KEY` is configured, and uses RoleSail's existing LLM provider only for job-specific prose. Generated answers are outlined in amber. It never clicks Next or Submit, fills passwords, solves CAPTCHAs, or accesses cross-origin iframes. Voluntary EEO filling is disabled by default and must be enabled in the profile.
 
 The Playwright MCP server is configured automatically at runtime per worker. No manual MCP setup needed.
 
@@ -185,11 +192,13 @@ RoleSail can use Apollo's REST API to contact a balanced hiring circle: a likely
 2. Install Gmail support: `pip install 'rolesail[gmail]'` (or `pip install -e '.[gmail]'` from this repository).
 3. In [Google Cloud Console](https://console.cloud.google.com/), create a project, enable the Gmail API, configure the OAuth consent screen (External for a personal Gmail account; add your Gmail address as a test user if the app is in testing), create an **OAuth client ID → Desktop app**, and download its JSON file. An API key is not sufficient. The requested OAuth scope is `gmail.compose`, which permits composing and sending; RoleSail's Gmail integration only creates drafts.
 4. Run `rolesail gmail-connect --credentials /path/to/oauth-client.json` and select your **personal** Google account in the browser. The dashboard will show the connected address before you confirm draft creation. OAuth tokens are stored with owner-only file permissions in `~/.rolesail/`; do not commit or share them.
-5. Add 3–10 representative writing samples and your signature under **Profile → Employee Outreach** in the dashboard. Apply normally, edit and select recipients in the applied job's **Outreach** tab, then choose **Create selected Gmail drafts**. Open Gmail Drafts, review each message, and use Gmail's **Schedule send** to set the times. Gmail sends scheduled messages while RoleSail is closed.
+5. Add 3–10 representative writing samples and your signature under **Profile → Employee Outreach** in the dashboard. Applying only moves the job to **Needs drafts**; it does not contact Apollo. When you want to spend enrichment credits, open the applied job's **Outreach** tab and choose **Prepare outreach emails**. Then edit and select recipients and choose **Create selected Gmail drafts**. Open Gmail Drafts, review each message, and use Gmail's **Schedule send** to set the times. Gmail sends scheduled messages while RoleSail is closed.
 
 If your Google OAuth consent screen remains **External / Testing**, Google expires its refresh token after seven days for Gmail scopes. Run `rolesail gmail-connect` again when the connection expires. Existing Gmail drafts and Gmail-scheduled messages are unaffected.
 
 RoleSail records only that a Gmail draft was created. Scheduling, sending, deleting, and reply handling happen in Gmail; RoleSail does not automatically track those later changes or delete a Gmail draft when you change an application's status. Review the recipient, body, and signature in Gmail before scheduling. If draft creation is interrupted, check Gmail Drafts before using the dashboard's explicit retry recovery control, so you do not create a duplicate.
+
+Outreach generation uses the saved master resume as its primary source for candidate experience and the outreach writing samples only for voice. Before the resume is sent to the configured LLM provider, RoleSail removes configured contact details plus detected email addresses, URLs, and North American phone numbers, then limits the context to 20,000 characters.
 
 Apollo search does not reveal email addresses. RoleSail enriches candidates in rank order, which consumes Apollo credits, and stops after ten attempts. Personal emails and phone numbers are never requested. Gmail drafts are not sent or scheduled by RoleSail; the final browser confirmation creates drafts only. Existing Apollo-scheduled batches remain active until you cancel their remaining sends in the Outreach tab. The legacy Apollo dispatcher and its Profile schedule settings are retained only for previously approved batches/API compatibility; it requires `APOLLO_EMAIL_ACCOUNT_ID` and a running dashboard.
 

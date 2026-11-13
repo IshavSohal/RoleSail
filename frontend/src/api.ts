@@ -60,6 +60,7 @@ export const api = {
   tailoringStatus: () => request<TailoringStatus>('/api/tailoring/status'),
   settings: () => request<DashboardSettings>('/api/settings'),
   saveProfile: (profile: Record<string, unknown>) => request<Record<string, unknown>>('/api/settings/profile', json('PUT', { profile })),
+  createExtensionPairingCode: () => request<{ code: string; expires_at: string }>('/api/extension/pairing-code', json('POST', {})),
   saveSearches: (searches: Record<string, unknown>) => request<Record<string, unknown>>('/api/settings/searches', json('PUT', { searches })),
   resume: (format: 'txt' | 'tex') => request<ResumePayload>(`/api/resume?format=${format}`),
   saveResume: (filename: string, content: string, removeComments: boolean) => request<ResumePayload>('/api/resume', json('PUT', { filename, content, remove_comments: removeComments })),

@@ -16,6 +16,12 @@ export function matchesBucket(job: Job, bucket: JobBucket): boolean {
     : !job.applied && (bucket === 'tailored' ? job.has_tailored : !job.has_tailored)
 }
 
+export function hasReadyDrafts(job: Job): boolean {
+  if (job.applied_tab !== 'needs_drafts') return false
+  const summary = job.outreach_summary
+  return Boolean(summary && (summary.review_required || summary.ready > 0))
+}
+
 export function matchesScore(job: Job, score: string): boolean {
   return score === 'all' || job.score === Number(score)
 }

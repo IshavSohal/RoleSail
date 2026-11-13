@@ -339,6 +339,7 @@ def _validate_profile(profile: object) -> dict:
         "eeo_voluntary",
         "availability",
         "outreach",
+        "application",
     ):
         if section in profile and not isinstance(profile[section], dict):
             raise ValueError(f"Profile section '{section}' must be an object")
@@ -415,6 +416,33 @@ def _validate_profile(profile: object) -> dict:
             and parsed_times["send_window_start"] >= parsed_times["send_window_end"]
         ):
             raise ValueError("Outreach send window must end after it starts")
+
+    application = profile.get("application", {})
+    if "autofill_eeo" in application and not isinstance(application["autofill_eeo"], bool):
+        raise ValueError("Profile field 'application.autofill_eeo' must be true or false")
+    for key in ("citizenship", "security_clearance", "relocation_notes"):
+        if key in application and not isinstance(application[key], str):
+            raise ValueError(f"Profile field 'application.{key}' must be text")
+    if "willing_to_relocate" in application and not isinstance(application["willing_to_relocate"], bool):
+        raise ValueError("Profile field 'application.willing_to_relocate' must be true or false")
+    samples = application.get("writing_samples")
+    if samples is not None:
+        if not isinstance(samples, list) or not all(isinstance(item, str) for item in samples):
+            raise ValueError("Profile field 'application.writing_samples' must contain only text")
+        if len(samples) > 10 or any(len(item) > 5000 for item in samples):
+            raise ValueError("Provide no more than 10 application writing samples of at most 5,000 characters each")
+    for key in ("employment_history", "education_history"):
+        rows = application.get(key)
+        if rows is None:
+            continue
+        if not isinstance(rows, list) or len(rows) > 25 or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"Profile field 'application.{key}' must contain at most 25 objects")
+        if any(
+            not isinstance(value, str | int | float | bool | type(None))
+            for row in rows
+            for value in row.values()
+        ):
+            raise ValueError(f"Profile field 'application.{key}' contains an unsupported value")
 
     for section, key in (
         ("compensation", "salary_expectation"),
@@ -576,4 +604,3 @@ def save_dashboard_searches(searches: object) -> dict:
             yaml.safe_dump(merged, sort_keys=False, allow_unicode=True),
         )
     return load_dashboard_settings()
-

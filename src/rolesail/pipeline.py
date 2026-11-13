@@ -41,7 +41,7 @@ console = Console()
 STAGE_ORDER = ("discover", "enrich", "score", "tailor", "cover", "pdf")
 
 STAGE_META: dict[str, dict] = {
-    "discover": {"desc": "Job discovery (direct employers + startup feeds)"},
+    "discover": {"desc": "Job discovery (employers, startups, Canadian government)"},
     "enrich":   {"desc": "Detail enrichment (full descriptions + apply URLs)"},
     "score":    {"desc": "LLM scoring (fit 1-10)"},
     "tailor":   {"desc": "Resume tailoring (LLM + validation)"},
@@ -79,7 +79,7 @@ def _run_discover(workers: int = 3) -> dict:
         )
     stats: dict = {
         "greenhouse": None, "workday": None, "ashby": None, "lever": None,
-        "bigtech": None, "startup_jobs": None,
+        "bigtech": None, "startup_jobs": None, "government": None,
     }
     totals = {
         key: 0
@@ -137,6 +137,19 @@ def _run_discover(workers: int = 3) -> dict:
         log.error("Big-tech crawl failed: %s", e)
         console.print(f"  [red]Big-tech error:[/red] {e}")
         stats["bigtech"] = f"error: {e}"
+
+    console.print("  [cyan]Canadian government portals...[/cyan]")
+    try:
+        from rolesail.discovery.government import run_government_discovery
+        result = run_government_discovery(workers=workers)
+        skipped = result.get("skipped")
+        stats["government"] = f"skipped: {skipped}" if skipped else "ok"
+        for key in totals:
+            totals[key] += result.get(key, 0)
+    except Exception as e:
+        log.error("Government discovery failed: %s", e)
+        console.print(f"  [red]Government error:[/red] {e}")
+        stats["government"] = f"error: {e}"
 
     # Run the aggregate feed after direct-employer sources so an exact
     # company/title match can prefer the canonical ATS record.

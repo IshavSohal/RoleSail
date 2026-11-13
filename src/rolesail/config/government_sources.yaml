@@ -1,0 +1,196 @@
+# Canadian public-sector discovery sources.
+#
+# Each portal is the official listing for that whole government, so one source
+# covers every department or ministry that advertises there (for example ECCC,
+# the CRA, Transport Canada, and provincial ministries of education and
+# transportation). Municipal coverage is the national CivicJobs feed plus the
+# large city boards below that do not rely on CivicJobs.
+#
+# Ontario's GoJobs site and Ottawa's careers page present a bot challenge to
+# this client, JobsPEI does the same, and Nunavut's careers site returns 403.
+# Those governments are not listed as live sources. Northwest Territories
+# publishes a historical jobs newsroom rather than a current competition list.
+
+sources:
+  government_of_canada:
+    name: "Government of Canada"
+    level: federal
+    provider: gc_jobs
+    url: "https://emploisfp-psjobs.cfp-psc.gc.ca/psrs-srfp/applicant/page2440?toggleLanguage=en"
+    location: "Canada"
+    max_pages: 40
+
+  british_columbia:
+    name: "BC Public Service"
+    level: provincial
+    provider: hrsmart_table
+    base_url: "https://bcpublicservice.hua.hrsmart.com"
+    url: "https://bcpublicservice.hua.hrsmart.com/hr/ats/JobSearch/viewAll/jobSearchPaginationExternal_pageSize:100/jobSearchPaginationExternal_page:1"
+    location: "British Columbia, Canada"
+    max_pages: 10
+
+  alberta:
+    name: "Government of Alberta"
+    level: provincial
+    provider: successfactors_search
+    base_url: "https://jobpostings.alberta.ca"
+    search_path: "/search/"
+    location: "Alberta, Canada"
+    page_size: 25
+    max_pages: 20
+
+  saskatchewan:
+    name: "Government of Saskatchewan"
+    level: provincial
+    provider: oracle_ce
+    api_base: "https://fa-evgd-saasfaprod1.fa.ocs.oraclecloud.com"
+    public_base: "https://careers.saskatchewan.ca"
+    site_number: "CX_1"
+    location: "Saskatchewan, Canada"
+    page_size: 25
+    max_pages: 20
+
+  manitoba:
+    name: "Government of Manitoba"
+    level: provincial
+    provider: rss
+    rss_parser: manitoba
+    url: "https://jobsearch.gov.mb.ca/rss/newJobPostingsFeed.rss"
+    location: "Manitoba, Canada"
+
+  quebec:
+    name: "Gouvernement du Québec"
+    level: provincial
+    provider: quebec_jobs
+    url: "https://emplois.carrieres.gouv.qc.ca/search/postingFilteredAI"
+    job_url: "https://emplois.carrieres.gouv.qc.ca/plateforme-emploi/poste/{id}"
+    location: "Quebec, Canada"
+    max_pages: 10
+
+  new_brunswick:
+    name: "Government of New Brunswick"
+    level: provincial
+    provider: nb_competitions
+    url: "https://ere.gnb.ca/competition.aspx"
+    location: "New Brunswick, Canada"
+
+  nova_scotia:
+    name: "Government of Nova Scotia"
+    level: provincial
+    provider: successfactors_category
+    base_url: "https://jobs.novascotia.ca"
+    category_path: "/go/All-Opportunities/502817/"
+    location: "Nova Scotia, Canada"
+    page_size: 25
+    max_pages: 20
+
+  newfoundland_and_labrador:
+    name: "Government of Newfoundland and Labrador"
+    level: provincial
+    provider: nl_competitions
+    url: "https://www.hiring.gov.nl.ca/api/competitions/public"
+    job_url: "https://www.hiring.gov.nl.ca/Competitions/Details/{id}"
+    location: "Newfoundland and Labrador, Canada"
+
+  yukon:
+    name: "Government of Yukon"
+    level: territorial
+    provider: hrsmart_table
+    base_url: "https://yukongovernment.hua.hrsmart.com"
+    url: "https://yukongovernment.hua.hrsmart.com/hr/ats/JobSearch/viewAll/jobSearchPaginationExternal_pageSize:100/jobSearchPaginationExternal_page:1"
+    location: "Yukon, Canada"
+    max_pages: 5
+
+  civicjobs:
+    name: "CivicJobs"
+    level: municipal
+    provider: rss
+    rss_parser: civicjobs
+    url: "https://www.civicjobs.ca/rss/careers"
+    location: "Canada"
+
+  toronto:
+    name: "City of Toronto"
+    level: municipal
+    provider: successfactors_tiles
+    base_url: "https://jobs.toronto.ca"
+    search_path: "/jobsatcity/search/"
+    location: "Toronto, Ontario, Canada"
+    page_size: 25
+    max_pages: 20
+
+  toronto_recreation:
+    name: "City of Toronto Recreation"
+    level: municipal
+    provider: successfactors_tiles
+    base_url: "https://jobs.toronto.ca"
+    search_path: "/recreation/search/"
+    location: "Toronto, Ontario, Canada"
+    page_size: 25
+    max_pages: 20
+
+  mississauga:
+    name: "City of Mississauga"
+    level: municipal
+    provider: successfactors_search
+    base_url: "https://jobs.mississauga.ca"
+    search_path: "/search/"
+    location: "Mississauga, Ontario, Canada"
+    page_size: 25
+    max_pages: 10
+
+  brampton:
+    name: "City of Brampton"
+    level: municipal
+    provider: successfactors_sitemap
+    url: "https://careers.brampton.ca/sitemap.xml"
+    location: "Brampton, Ontario, Canada"
+    city: "Brampton"
+
+  kitchener:
+    name: "City of Kitchener"
+    level: municipal
+    provider: successfactors_sitemap
+    url: "https://jobs.kitchener.ca/sitemap.xml"
+    location: "Kitchener, Ontario, Canada"
+    city: "Kitchener"
+
+  calgary:
+    name: "City of Calgary"
+    level: municipal
+    provider: anchor_rows
+    url: "https://www.calgary.ca/careers.html"
+    item_selector: "a.job-title"
+    date_selector: "td.job-closing-date"
+    category_attr: "mms1"
+    location: "Calgary, Alberta, Canada"
+
+  saskatoon:
+    name: "City of Saskatoon"
+    level: municipal
+    provider: successfactors_search
+    base_url: "https://careers.saskatoon.ca"
+    search_path: "/search/"
+    location: "Saskatoon, Saskatchewan, Canada"
+    page_size: 25
+    max_pages: 10
+
+  regina:
+    name: "City of Regina"
+    level: municipal
+    provider: successfactors_tiles
+    base_url: "https://jobs.regina.ca"
+    search_path: "/search/"
+    location: "Regina, Saskatchewan, Canada"
+    page_size: 25
+    max_pages: 10
+
+  vancouver:
+    name: "City of Vancouver"
+    level: municipal
+    provider: successfactors_category
+    base_url: "https://jobs.vancouver.ca"
+    category_path: "/go/All-jobs/2538400/"
+    location: "Vancouver, British Columbia, Canada"
+    page_size: 15
+    max_pages: 20

@@ -238,7 +238,6 @@ def load_dashboard_jobs(conn: sqlite3.Connection | None = None) -> list[dict]:
                     not job["applied_at"]
                     and job["full_description"]
                     and stored
-                    and job["tailor_attempts"] < 5
                 ),
                 "tailor_attempts": int(job["tailor_attempts"] or 0),
                 "outreach_summary": (

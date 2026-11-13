@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
+from rolesail.apply import launcher as apply_launcher
 from rolesail.dashboard_server import mark_job_applied, unmark_job_applied
 from rolesail.database import init_db
 from rolesail.outreach.apollo import ApolloClient, ApolloError
@@ -14,6 +15,7 @@ from rolesail.outreach.service import (
     _flowing_email_body,
     _generate_messages,
     _introduction_employer,
+    _master_resume_context,
     _message_errors,
     _next_eligible_time,
     _outreach_job_link,
@@ -88,7 +90,9 @@ class FakeLLM:
 
 
 @pytest.fixture
-def outreach_db(tmp_path):
+def outreach_db(tmp_path, monkeypatch):
+    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_PATH", tmp_path / "resume.txt")
+    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_TEX_PATH", tmp_path / "resume.tex")
     conn = init_db(tmp_path / "outreach.db")
     conn.execute(
         "INSERT INTO jobs (url, title, company, full_description, applied_at, apply_status) "
@@ -110,13 +114,70 @@ def test_enqueue_is_disabled_by_default(outreach_db, monkeypatch):
     assert enqueue_for_job("https://jobs.example.com/backend", outreach_db) is None
 
 
+def test_master_resume_context_prefers_tex_and_redacts_contact_details(tmp_path, monkeypatch):
+    text_path = tmp_path / "resume.txt"
+    tex_path = tmp_path / "resume.tex"
+    text_path.write_text("The text resume must not be selected", encoding="utf-8")
+    tex_path.write_text(
+        "Ishav Sohal | ishav@example.com | +1 (416) 555-0199 | 123 Main St | A1A 1A1\n"
+        "https://linkedin.com/in/ishav https://ishav.dev\n"
+        "Built a deployment platform that reduced release time by 40%.",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_PATH", text_path)
+    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_TEX_PATH", tex_path)
+    profile = {
+        "personal": {
+            "email": "ishav@example.com",
+            "phone": "+1 (416) 555-0199",
+            "address": "123 Main St",
+            "postal_code": "A1A 1A1",
+            "linkedin_url": "https://linkedin.com/in/ishav",
+            "website_url": "https://ishav.dev",
+        }
+    }
+
+    context = _master_resume_context(profile)
+
+    assert "The text resume" not in context
+    assert "Built a deployment platform that reduced release time by 40%." in context
+    assert "ishav@example.com" not in context
+    assert "416" not in context
+    assert "123 Main St" not in context
+    assert "A1A 1A1" not in context
+    assert "linkedin.com" not in context
+    assert "ishav.dev" not in context
+
+
+def test_master_resume_context_is_optional(tmp_path, monkeypatch):
+    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_PATH", tmp_path / "missing.txt")
+    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_TEX_PATH", tmp_path / "missing.tex")
+
+    assert _master_resume_context({}) == ""
+
+
+@pytest.mark.parametrize("mark_function", ["mark_job", "mark_result"])
+def test_apply_completion_does_not_start_outreach(outreach_db, monkeypatch, mark_function):
+    monkeypatch.setenv("OUTREACH_ENABLED", "true")
+    monkeypatch.setattr(apply_launcher, "get_connection", lambda: outreach_db)
+    outreach_db.execute(
+        "UPDATE jobs SET applied_at = NULL, apply_status = NULL WHERE url = ?",
+        ("https://jobs.example.com/backend",),
+    )
+    outreach_db.commit()
+
+    getattr(apply_launcher, mark_function)("https://jobs.example.com/backend", "applied")
+
+    assert outreach_db.execute("SELECT 1 FROM outreach_batches").fetchone() is None
+
+
 def test_reapplying_regenerates_cancelled_unsent_outreach(outreach_db, monkeypatch):
     monkeypatch.setenv("OUTREACH_ENABLED", "true")
     monkeypatch.setattr("rolesail.outreach.service.fetch_official_pages", lambda _domain: [])
     monkeypatch.setattr("rolesail.outreach.service.config.load_profile", dict)
     generations = []
 
-    def generate(_job, recipients, _research, _profile):
+    def generate(_job, recipients, _research, _profile, **_kwargs):
         generations.append(len(recipients))
         return [
             {**recipient, "subject": f"Generation {len(generations)} for {recipient['person_id']}",
@@ -138,7 +199,10 @@ def test_reapplying_regenerates_cancelled_unsent_outreach(outreach_db, monkeypat
 
     reapplied = mark_job_applied(url, outreach_db)
     assert reapplied["outreach"]["id"] == first["id"]
-    assert reapplied["outreach"]["status"] == "queued"
+    assert reapplied["outreach"]["status"] == "cancelled"
+    restarted = enqueue_for_job(url, outreach_db)
+    assert restarted["id"] == first["id"]
+    assert restarted["status"] == "queued"
     assert outreach_db.execute(
         "SELECT COUNT(*) FROM outreach_recipients WHERE batch_id = ?", (first["id"],)
     ).fetchone()[0] == 0
@@ -184,7 +248,8 @@ def test_repeated_mark_does_not_restart_manually_cancelled_outreach(outreach_db,
     assert repeated["outreach"]["status"] == "cancelled"
     unmark_job_applied(url, outreach_db)
     reapplied = mark_job_applied(url, outreach_db)
-    assert reapplied["outreach"]["status"] == "queued"
+    assert reapplied["outreach"]["status"] == "cancelled"
+    assert enqueue_for_job(url, outreach_db)["status"] == "queued"
 
 
 def test_startup_recovers_job_reapplied_before_upgrade(outreach_db, monkeypatch):
@@ -225,7 +290,7 @@ def test_reapplication_during_preparation_discards_stale_results(outreach_db, mo
     batch = enqueue_for_job(url, outreach_db)
     generations = []
 
-    def generate(_job, recipients, _research, _profile):
+    def generate(_job, recipients, _research, _profile, **_kwargs):
         generations.append(len(recipients))
         if len(generations) == 1:
             unmark_job_applied(url, outreach_db)
@@ -238,9 +303,10 @@ def test_reapplication_during_preparation_discards_stale_results(outreach_db, mo
 
     monkeypatch.setattr("rolesail.outreach.service._generate_messages", generate)
     stale = prepare_batch(batch["id"], conn=outreach_db, apollo=FakeApollo())
-    assert stale["status"] == "queued"
+    assert stale["status"] == "cancelled"
     assert stale["recipients"] == []
 
+    enqueue_for_job(url, outreach_db)
     fresh = prepare_batch(batch["id"], conn=outreach_db, apollo=FakeApollo())
     assert fresh["status"] == "ready_for_review"
     assert generations == [5, 5]
@@ -261,10 +327,10 @@ def test_prepare_review_and_send_are_idempotent(outreach_db, monkeypatch):
     )
     monkeypatch.setattr(
         "rolesail.outreach.service._generate_messages",
-        lambda _job, recipients, _research, _profile: [
+        lambda _job, recipients, _research, _profile, **_kwargs: [
             {
                 **recipient,
-                "subject": f"Backend Engineer question for {recipient['first_name']}",
+                "subject": f"Example question for {recipient['first_name']}",
                 "body_text": (
                     f"Hi {recipient['first_name']},\n\nI'm Test, a Computer Science graduate from "
                     "Example University with experience in backend systems. A reviewed test message."
@@ -339,7 +405,7 @@ def test_approval_rechecks_edited_introduction(outreach_db, monkeypatch):
         "Hi Morgan,\n\nI'm Ishav, a recent Computer Science graduate from the University of Toronto "
         "with AI infrastructure and backend systems."
     )
-    edit = {"id": "recipient-1", "subject": "Backend Engineer application", "body_text": bad_intro}
+    edit = {"id": "recipient-1", "subject": "Example Backend Engineer application", "body_text": bad_intro}
 
     with pytest.raises(ValueError, match="biographical sentence must begin exactly"):
         approve_batch("batch-1", [edit], confirmed=True, conn=outreach_db)
@@ -436,6 +502,10 @@ def test_redraft_batch_reuses_recipients_and_preserves_suppressed_contacts(
         "rolesail.outreach.service.config.load_profile",
         lambda: {"personal": {"full_name": "Test User"}},
     )
+    monkeypatch.setattr(
+        "rolesail.outreach.service._master_resume_context",
+        lambda _profile: "Latest saved master resume",
+    )
     batch = enqueue_for_job("https://jobs.example.com/backend", outreach_db)
     now_text = "2026-09-10T14:00:00+00:00"
     outreach_db.executemany(
@@ -469,13 +539,22 @@ def test_redraft_batch_reuses_recipients_and_preserves_suppressed_contacts(
     )["status"] == "cancelled"
     captured = {}
 
-    def generate(job, recipients, research, profile, redraft_feedback=""):
+    def generate(
+        job,
+        recipients,
+        research,
+        profile,
+        redraft_feedback="",
+        *,
+        master_resume="",
+    ):
         captured.update(
             job=job,
             recipients=recipients,
             research=research,
             profile=profile,
             redraft_feedback=redraft_feedback,
+            master_resume=master_resume,
         )
         return [{
             **recipients[0],
@@ -497,6 +576,7 @@ def test_redraft_batch_reuses_recipients_and_preserves_suppressed_contacts(
     assert [item["person_id"] for item in captured["recipients"]] == ["person-1"]
     assert captured["recipients"][0]["candidate_kind"] == "manager"
     assert captured["research"] == {"apollo": {"name": "Example"}}
+    assert captured["master_resume"] == "Latest saved master resume"
     assert captured["redraft_feedback"] == (
         "Make the openings more direct and emphasize backend experience."
     )

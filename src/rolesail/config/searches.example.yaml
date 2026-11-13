@@ -106,6 +106,15 @@ ashby_location_filter: true
 lever_location_filter: true
 bigtech_location_filter: true
 
+# Canadian federal, provincial, territorial, and municipal career portals.
+# Sources live in config/government_sources.yaml. Postings from every
+# department on those portals are kept. Set title_filter to true to apply
+# include_titles / search queries to government jobs as well.
+government:
+  enabled: true
+  title_filter: false
+  location_filter: true
+
 # Optional startup-wide discovery through https://startup.jobs/api.
 # Set STARTUP_JOBS_API_KEY in ~/.rolesail/.env to enable it. Listings retain
 # their Startup Jobs URL and source credit as required by the API terms.

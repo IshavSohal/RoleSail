@@ -319,6 +319,7 @@ REMOTE_LOCATION_TERMS = ("remote", "anywhere", "work from home", "wfh", "distrib
 # also contains an explicit US marker or the full state name.
 AMBIGUOUS_COUNTRY_CODE_US_REGIONS = {
     "IN": "indiana",
+    "DE": "delaware",
 }
 US_STATE_CODES = {
     "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",

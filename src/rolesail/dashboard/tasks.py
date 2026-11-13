@@ -166,7 +166,9 @@ def _tailoring_target_error(
         return "This job needs a full description before tailoring"
     if row["tailored_resume_path"] and not replace_existing:
         return "This job already has a tailored resume"
-    if row["tailor_attempts"] >= 5:
+    # Replacing an existing resume is unlimited. The cap only stops the
+    # pipeline from retrying a job that has never produced one.
+    if not replace_existing and row["tailor_attempts"] >= 5:
         return "This job has reached the tailoring attempt limit"
     return None
 

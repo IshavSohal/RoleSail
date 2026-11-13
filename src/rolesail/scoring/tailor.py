@@ -47,6 +47,10 @@ def _latex_to_plain_text(value: str) -> str:
     while previous != text:
         previous = text
         text = re.sub(r"\\(?:textbf|textit|emph|underline)\{([^{}]*)\}", r"\1", text)
+    # Convert math-mode multiples before stripping leftover $ and commands.
+    # Otherwise 3$\times$ becomes 3$$ and the judge rejects the source bullet.
+    text = re.sub(r"\$\\times\$", "×", text)
+    text = text.replace(r"\times", "×")
     replacements = {
         r"\&": "&", r"\%": "%", r"\$": "$", r"\#": "#",
         r"\_": "_", r"\{": "{", r"\}": "}", r"\textasciitilde{}": "~",
@@ -229,6 +233,174 @@ def _experience_recency(entry: object) -> tuple[int, int, int, int, int]:
     return (1, end[0], end[1], start[0], start[1])
 
 
+_SKILL_CATEGORIES = (
+    "Languages",
+    "Technologies/Frameworks",
+    "Systems/DevOps",
+    "Databases/Storage",
+    "Concepts",
+)
+_SKILL_HEADING_ALIASES = {
+    "languages": "Languages",
+    "technologies/frameworks": "Technologies/Frameworks",
+    "technologies": "Technologies/Frameworks",
+    "frameworks": "Technologies/Frameworks",
+    "systems/devops": "Systems/DevOps",
+    "systems": "Systems/DevOps",
+    "devops": "Systems/DevOps",
+    "databases/storage": "Databases/Storage",
+    "databases": "Databases/Storage",
+    "storage": "Databases/Storage",
+    "concepts": "Concepts",
+}
+_SKILL_BOUNDARY_CATEGORIES = {
+    "programming_languages": "Languages",
+    "frameworks": "Technologies/Frameworks",
+    "tools": "Systems/DevOps",
+}
+_SKILL_NAME_CATEGORIES = {
+    "c#": "Languages",
+    "cuda": "Technologies/Frameworks",
+    "langgraph": "Technologies/Frameworks",
+    "mem0": "Technologies/Frameworks",
+    "llms": "Concepts",
+    "large language models": "Concepts",
+    "generative ai": "Concepts",
+    "rag": "Concepts",
+    "mcp": "Concepts",
+    "sqlite": "Databases/Storage",
+    "postgresql": "Databases/Storage",
+    "cassandra": "Databases/Storage",
+    "redis": "Databases/Storage",
+    "dynamodb": "Databases/Storage",
+    "mongodb": "Databases/Storage",
+    "neo4j": "Databases/Storage",
+}
+_ACADEMIC_AWARD_RE = re.compile(
+    r"\b(?:gpa|dean'?s list|academic (?:award|achievement)|scholarship)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_skill(value: object) -> str:
+    return re.sub(r"[^a-z0-9+#/.]+", " ", str(value or "").lower()).strip()
+
+
+def _source_skill_catalog(resume_text: str, profile: dict) -> dict[str, tuple[str, str]]:
+    """Map a normalized skill name to (display name, category)."""
+    catalog: dict[str, tuple[str, str]] = {}
+    in_skills = False
+    for raw_line in resume_text.splitlines():
+        line = raw_line.strip().lstrip("%").strip()
+        if not line:
+            continue
+        heading = re.sub(r"[^a-z/]+", "", line.lower())
+        if heading in {"technicalskills", "skills"}:
+            in_skills = True
+            continue
+        if in_skills and re.match(r"^\\section\{", line):
+            break
+        if not in_skills:
+            continue
+        match = re.match(r"^(?:\\textbf\{)?([^:{}]+)(?:\})?\s*:\s*(.+)$", line)
+        if not match:
+            continue
+        category = _SKILL_HEADING_ALIASES.get(_normalize_skill(match.group(1)))
+        if not category:
+            continue
+        for skill in re.split(r",|;", match.group(2)):
+            display = skill.strip().rstrip("\\").strip()
+            key = _normalize_skill(display)
+            if key:
+                catalog[key] = (display, category)
+
+    boundary = profile.get("skills_boundary") or {}
+    for boundary_key, category in _SKILL_BOUNDARY_CATEGORIES.items():
+        values = boundary.get(boundary_key) or []
+        if not isinstance(values, list):
+            continue
+        for skill in values:
+            display = str(skill).strip()
+            key = _normalize_skill(display)
+            if key and key not in catalog:
+                catalog[key] = (display, _SKILL_NAME_CATEGORIES.get(key, category))
+    return catalog
+
+
+def assemble_prioritized_skills(data: dict, profile: dict, original_text: str) -> None:
+    """Rebuild skills from the source catalog with job-relevant skills first.
+
+    Tailoring reorders skills for the job but does not gut the section: every
+    source-supported skill remains. Must-have and preferred keywords lead each
+    category, then skills the model marked as relevant, then the remaining
+    source inventory.
+    """
+    catalog = _source_skill_catalog(original_text, profile)
+    if not catalog:
+        return
+
+    skills = data.get("skills")
+    if not isinstance(skills, dict):
+        skills = {}
+        data["skills"] = skills
+
+    keywords = data.get("keywords") if isinstance(data.get("keywords"), dict) else {}
+    must = {
+        _normalize_skill(value)
+        for value in (keywords.get("must_have_technical") or [])
+        if _normalize_skill(value)
+    }
+    preferred = {
+        _normalize_skill(value)
+        for value in (keywords.get("preferred_technical") or [])
+        if _normalize_skill(value)
+    }
+
+    selected_order: dict[str, int] = {}
+    order_i = 0
+    for category in _SKILL_CATEGORIES:
+        values = skills.get(category)
+        if not isinstance(values, list):
+            continue
+        for value in values:
+            key = _normalize_skill(value)
+            if key and key not in selected_order:
+                selected_order[key] = order_i
+                order_i += 1
+
+    by_category: dict[str, list[tuple[str, str]]] = {category: [] for category in _SKILL_CATEGORIES}
+    for key, (display, category) in catalog.items():
+        by_category.setdefault(category, []).append((display, key))
+
+    for category in _SKILL_CATEGORIES:
+        items = by_category.get(category) or []
+
+        def _rank(item: tuple[str, str], _selected=selected_order, _must=must, _preferred=preferred, _fallback=order_i) -> tuple[int, int]:
+            key = item[1]
+            if key in _must:
+                tier = 0
+            elif key in _preferred:
+                tier = 1
+            elif key in _selected:
+                tier = 2
+            else:
+                tier = 3
+            return (tier, _selected.get(key, _fallback))
+
+        skills[category] = [display for display, _ in sorted(items, key=_rank)]
+
+
+def enforce_supported_must_have_skills(data: dict, profile: dict, original_text: str) -> None:
+    """Keep the full source skills inventory, with must-haves prioritized first."""
+    assemble_prioritized_skills(data, profile, original_text)
+
+
+def job_requests_academic_awards(job: dict) -> bool:
+    """Return whether the posting screens on GPA, awards, or scholarships."""
+    blob = f"{job.get('title') or ''}\n{job.get('full_description') or ''}"
+    return bool(_ACADEMIC_AWARD_RE.search(blob))
+
+
 def sort_experience_newest_first(data: dict) -> None:
     """Enforce reverse chronology while preserving ties and unknown date formats."""
     experience = data.get("experience")
@@ -271,7 +443,18 @@ Return a structured JSON decision document. The application, not you, renders an
 - Select exactly 5 unique entities total. An entity is one professional experience or one project.
 - Select at least one professional experience unless none is relevant.
 - Prefer relevant professional experience over projects with similar evidence.
+- Do not default to the same infrastructure projects. Match the job's actual stack and evidence:
+  algorithms, object-oriented design, or tests -> the project that shows those
+  AWS, serverless, queues, or event-driven systems -> the AWS/real-time project
+  LLMs, RAG, GenAI, or IBM watsonx -> the LLM/RAG product
+  C++, CUDA, GPU, or systems performance -> the C++/CUDA project
+  frontend, React, or polished UI -> the React/UI project
+  mobile or React Native -> the mobile project
+  LLM product, automation, or evaluation harnesses -> the LLM-product project
+- Copy role titles from the original resume. Keep Co-op, PEY, Intern, or similar labels.
 - Choose 3-4 source bullet IDs per selected entity where possible.
+- Order each entity's bullet_ids from most job-relevant to least. Earlier IDs are kept if the resume is shortened to one page; later IDs are removed first. The entity rationale must still be true of the first two bullets.
+- Use a concrete metric as a tie-breaker between similarly relevant bullets. Never select or promote a bullet just because its number is larger.
 - Keep experiences in experience and projects in projects.
 - ALWAYS order professional experience in reverse chronological order.
 - The most recent professional experience must come first. Never reorder experience by relevance.
@@ -294,7 +477,16 @@ Do not add a skill or technology absent from the master resume.
 
 EDUCATION: Return the source education as structured entries. Keep it immediately after the header.
 
-SKILLS: Structure skills with exactly these five categories, in this order: Languages, Technologies/Frameworks, Systems/DevOps, Databases/Storage, Concepts. Select or omit source-supported skills within each category so only job-relevant skills remain; put the job's must-haves first. Include every category key; use an empty list when a category has no source-supported skills relevant to the job.
+SKILLS: Structure skills with exactly these five categories, in this order:
+Languages, Technologies/Frameworks, Systems/DevOps, Databases/Storage, Concepts.
+Include the full source-supported skills inventory in each category. Put
+must-have and preferred skills from the job first, then adjacent or otherwise
+supporting source skills. Prefer relevance ordering over deletion -- do not gut
+the section down to exact JD keyword matches. Include every category key; use an
+empty list only when the source truly has nothing for that category.
+
+AWARDS: Return source awards when the job mentions GPA, Dean's List,
+scholarships, or academic achievement. Otherwise awards may be omitted.
 
 BULLETS: Return only source bullet IDs. Maximum 4 bullet IDs per entity. Bullet length, wording, punctuation, and line wrapping are not your concern.
 
@@ -362,7 +554,7 @@ ISSUES: (list any problems, or "none")
 - Order professional experience in reverse chronological order, with the most recent experience first
 - Reorder project entries and bullets to put the most relevant first
 - Select or omit existing bullets without changing their text
-- Select or omit skills so only job-relevant ones remain, ordered with must-haves first
+- Reorder skills so must-haves and job-relevant skills come first while retaining adjacent source skills; do not require dropping non-mentioned skills
 
 ## WHAT IS FABRICATION (FAIL for these):
 1. Adding tools, languages, or frameworks that appear in neither the original resume nor this confirmed profile boundary: {skills_str}
@@ -552,7 +744,7 @@ def build_decision_summary(data: dict, fit_changes: list[str], visual_audit: dic
         "Skills Strategy": {
             "categories": data.get("skills", {}),
             "unsupported_skills_added": [],
-            "policy": "source-only",
+            "policy": "source-retained-prioritized",
         },
         "Fit-to-One-Page Changes": {
             "changes": fit_changes,
@@ -717,6 +909,7 @@ def tailor_resume(
         sort_experience_newest_first(data)
 
         bullet_errors = resolve_source_bullets(data, bullet_catalog)
+        enforce_supported_must_have_skills(data, profile, resume_text)
         if bullet_errors:
             avoid_notes.extend(bullet_errors)
             report["attempt_history"].append({
@@ -845,11 +1038,15 @@ def run_tailoring(
 
     if target_url:
         tailored_condition = "" if replace_existing else "AND tailored_resume_path IS NULL "
+        # Re-tailoring replaces a finished resume and is not attempt-capped.
+        # First-time tailoring still stops after five failures so the pipeline
+        # does not retry the same job indefinitely.
+        attempt_condition = "" if replace_existing else "AND COALESCE(tailor_attempts, 0) < 5 "
         row = conn.execute(
             "SELECT * FROM jobs WHERE url = ? "
             "AND full_description IS NOT NULL AND applied_at IS NULL "
             f"{tailored_condition}"
-            "AND COALESCE(tailor_attempts, 0) < 5",
+            f"{attempt_condition}",
             (target_url,),
         ).fetchone()
         jobs = [dict(row)] if row else []
@@ -945,7 +1142,9 @@ def run_tailoring(
                     from rolesail.scoring.latex import fit_one_page
 
                     fitted, tex_source, pdf_bytes, fit_changes, visual_audit = fit_one_page(
-                        report["structured_data"], profile
+                        report["structured_data"],
+                        profile,
+                        keep_awards=job_requests_academic_awards(job),
                     )
                     _raise_if_cancelled(cancel_check)
                     report["structured_data"] = fitted

@@ -463,6 +463,7 @@ def fit_one_page(
     data: dict,
     profile: dict,
     master_resume_text: str = "",
+    keep_awards: bool = False,
 ) -> tuple[dict, str, bytes, list[str], dict]:
     """Fit the PDF by omitting low-priority content, never rewriting bullets."""
     fitted = copy.deepcopy(data)
@@ -483,7 +484,10 @@ def fit_one_page(
     if pdf_page_count(pdf) == 1:
         audit = checked_audit(pdf)
         return fitted, source, pdf, changes, audit
-    for field, label in (("courses", "Relevant Courses"), ("awards", "Awards")):
+    removable = [("courses", "Relevant Courses")]
+    if not keep_awards:
+        removable.append(("awards", "Awards"))
+    for field, label in removable:
         if fitted.get(field):
             fitted[field] = []
             changes.append(f"Removed {label} to reduce the resume to one page")
@@ -498,6 +502,11 @@ def fit_one_page(
     while pdf_page_count(pdf) > 1:
         candidate = next((entry for entry in entries if len(entry.get("bullets", [])) > 2), None)
         if candidate is None:
+            if keep_awards and fitted.get("awards"):
+                fitted["awards"] = []
+                changes.append("Removed Awards to reduce the resume to one page")
+                source, pdf = compile_current()
+                continue
             raise ValueError("Tailored resume cannot fit one page without removing a selected entity")
         candidate["bullets"].pop()
         changes.append(f"Removed the lowest-priority bullet from {candidate.get('entity_id', 'an entity')} as a last resort")

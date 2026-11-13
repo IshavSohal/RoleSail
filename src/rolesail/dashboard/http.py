@@ -18,6 +18,16 @@ from urllib.parse import parse_qs, urlparse
 import yaml
 
 from rolesail import config
+from rolesail.apply.extension import (
+    authenticate as authenticate_extension,
+)
+from rolesail.apply.extension import (
+    build_fill_plan,
+    create_pairing_code,
+    exchange_pairing_code,
+    record_fill_result,
+    save_answer,
+)
 from rolesail.dashboard_data import load_dashboard_jobs
 from rolesail.database import get_connection
 
@@ -121,12 +131,13 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self.tailoring_processor_running = False
         self.tailoring_stopping = False
         self.render_lock = threading.Lock()
+        self.extension_pairing_lock = threading.Lock()
+        self.extension_pairing_codes: dict[str, dict] = {}
         self.outreach_dispatcher_stop = threading.Event()
         self.outreach_dispatcher_wake = threading.Event()
         self.outreach_dispatcher_thread: threading.Thread | None = None
         if os.environ.get("OUTREACH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
-            from rolesail.outreach.service import prepare_batch, recover_reapplied_batches
-            recover_reapplied_batches(get_connection())
+            from rolesail.outreach.service import prepare_batch
             rows = get_connection().execute(
                 "SELECT id FROM outreach_batches WHERE status IN ('queued', 'preparing')"
             ).fetchall()
@@ -212,6 +223,14 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if not hostname or hostname.lower() not in allowed:
             raise PermissionError("Settings are only available from localhost")
 
+    def _authenticate_extension(self) -> str:
+        self._validate_local_host()
+        authorization = self.headers.get("Authorization", "")
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise PermissionError("A paired extension bearer token is required")
+        return authenticate_extension(token)
+
     def _send_web_asset(self, relative_path: str, *, shell: bool = False) -> None:
         """Serve a file from the packaged Vite build without path traversal."""
         try:
@@ -242,6 +261,43 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/extension/health":
+            try:
+                self._validate_local_host()
+                paired = False
+                if self.headers.get("Authorization"):
+                    self._authenticate_extension()
+                    paired = True
+                self._send_json(
+                    200,
+                    {"status": "ok", "service": "rolesail-extension", "protocol": 1, "paired": paired},
+                )
+            except PermissionError as exc:
+                self._send_json(403, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/extension/artifact":
+            try:
+                self._authenticate_extension()
+                query = parse_qs(parsed.query)
+                path, body, content_type = load_tailored_artifact(
+                    query.get("job_url", [""])[0], query.get("kind", ["pdf"])[0]
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            except PermissionError as exc:
+                self._send_json(403, {"error": str(exc)})
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            except (FileNotFoundError, OSError) as exc:
+                self._send_json(404, {"error": str(exc)})
+            return
+
         if parsed.path == "/":
             self._send_spa_shell()
             return
@@ -455,15 +511,34 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             "/api/outreach/clear",
             "/api/outreach/suppress",
             "/api/outreach/restore-suppressed",
+            "/api/extension/pairing-code",
+            "/api/extension/pair",
+            "/api/extension/fill-plan",
+            "/api/extension/fill-result",
+            "/api/extension/mark-applied",
         }:
             self._send_json(404, {"error": "Not found"})
             return
 
         try:
-            if path.startswith("/api/outreach/"):
+            if path.startswith("/api/outreach/") or path == "/api/extension/pairing-code":
                 self._validate_origin()
-            payload = self._read_json()
-            if path == "/api/discovery":
+            payload = self._read_json(MAX_SETTINGS_BYTES if path == "/api/extension/fill-plan" else MAX_REQUEST_BYTES)
+            if path == "/api/extension/pairing-code":
+                result = create_pairing_code(self.server)
+            elif path == "/api/extension/pair":
+                self._validate_local_host()
+                result = exchange_pairing_code(self.server, payload.get("code"))
+            elif path == "/api/extension/fill-plan":
+                self._authenticate_extension()
+                result = build_fill_plan(payload)
+            elif path == "/api/extension/fill-result":
+                self._authenticate_extension()
+                result = record_fill_result(payload)
+            elif path == "/api/extension/mark-applied":
+                self._authenticate_extension()
+                result = mark_job_applied(payload.get("url", ""))
+            elif path == "/api/discovery":
                 result = start_discovery(self.server, payload.get("workers", 3))
             elif path == "/api/pipeline":
                 result = start_dashboard_pipeline(self.server, payload.get("workers", 3))
@@ -602,6 +677,13 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(202, result)
             return
 
+        if path.startswith("/api/extension/"):
+            if path == "/api/extension/mark-applied" and not result.get("updated"):
+                self._send_json(404, {"error": "Job not found"})
+            else:
+                self._send_json(200, result)
+            return
+
         if path.startswith("/api/outreach/"):
             if path == "/api/outreach/preview":
                 self._send_json(200, result)
@@ -615,10 +697,6 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/jobs/applied":
             if result["updated"]:
-                batch = result.get("outreach")
-                if batch and batch.get("status") in {"queued", "failed"}:
-                    from rolesail.outreach.service import prepare_batch
-                    self.server.outreach_pool.submit(prepare_batch, batch["id"])
                 self._send_json(200, result)
             else:
                 self._send_json(404, {"error": "Job not found"})
@@ -658,19 +736,25 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             "/api/settings/searches",
             "/api/resume",
             "/api/settings/pricing",
+            "/api/extension/answer",
         }:
             self._send_json(404, {"error": "Not found"})
             return
 
         try:
-            self._validate_origin()
+            if path == "/api/extension/answer":
+                self._authenticate_extension()
+            else:
+                self._validate_origin()
             max_bytes = (
                 MAX_RESUME_REQUEST_BYTES
                 if path == "/api/resume"
                 else MAX_SETTINGS_BYTES
             )
             payload = self._read_json(max_bytes)
-            if path == "/api/settings/profile":
+            if path == "/api/extension/answer":
+                result = save_answer(payload)
+            elif path == "/api/settings/profile":
                 result = save_dashboard_profile(payload.get("profile"))
             elif path == "/api/resume":
                 result = save_dashboard_resume(

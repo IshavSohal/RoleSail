@@ -68,9 +68,11 @@ from rolesail.enrichment.extractors import (
     extract_job_metadata,
     extract_main_content,
     extract_with_llm,
+    gc_jobs_external_posting_url,
     reset_failed_linkedin_descriptions,
     reset_incomplete_amazon_descriptions,
     reset_incomplete_apple_descriptions,
+    reset_incomplete_gc_jobs_descriptions,
     reset_incomplete_meta_descriptions,
     reset_incomplete_microsoft_descriptions,
 )
@@ -97,6 +99,27 @@ RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504}
 PERMANENT_FAILURES = {404, 410, 451}
 
 
+def _open_detail_page(page, url: str) -> str | None:
+    """Navigate to a detail URL. Returns an error string, or None on success."""
+    try:
+        resp = page.goto(url, timeout=45000)
+        if resp and resp.status in PERMANENT_FAILURES:
+            return f"HTTP {resp.status}"
+        if resp and resp.status == 403:
+            return "HTTP 403"
+        page.wait_for_load_state("domcontentloaded", timeout=15000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=10000)
+        except Exception:  # noqa: BLE001, S110 - networkidle is best-effort
+            pass
+    except Exception as e:  # noqa: BLE001 - Playwright raises many navigation errors
+        err_str = str(e)
+        if "timeout" in err_str.lower():
+            return "timeout"
+        return err_str[:200]
+    return None
+
+
 def scrape_detail_page(page, url: str) -> dict:
     """Full cascade for one detail page."""
     result: dict = {
@@ -113,75 +136,78 @@ def scrape_detail_page(page, url: str) -> dict:
     }
     t0 = time.time()
 
-    try:
-        resp = page.goto(url, timeout=45000)
-        if resp and resp.status in PERMANENT_FAILURES:
-            result["error"] = f"HTTP {resp.status}"
-            result["elapsed"] = time.time() - t0
-            return result
-        if resp and resp.status == 403:
-            result["error"] = "HTTP 403"
-            result["elapsed"] = time.time() - t0
-            return result
-        page.wait_for_load_state("domcontentloaded", timeout=15000)
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-    except Exception as e:
-        err_str = str(e)
-        if "timeout" in err_str.lower():
-            result["error"] = "timeout"
-        else:
-            result["error"] = err_str[:200]
+    load_error = _open_detail_page(page, url)
+    if load_error:
+        result["error"] = load_error
         result["elapsed"] = time.time() - t0
         return result
 
+    # GC Jobs sometimes only hosts a leave-site interstitial for department
+    # career boards. Follow that posting before extracting description text.
+    followed_external = gc_jobs_external_posting_url(page)
+    if followed_external:
+        log.info("GC Jobs external posting: %s", followed_external)
+        load_error = _open_detail_page(page, followed_external)
+        if load_error:
+            result["error"] = f"gc_jobs_external: {load_error}"
+            result["elapsed"] = time.time() - t0
+            return result
+        # SmartRecruiters and similar boards hydrate the body after navigation.
+        try:
+            page.wait_for_selector(
+                '[itemprop="description"], .job-sections, .jobad-main, '
+                ".jobdescription, #job-description, #st-jobDescription",
+                timeout=10000,
+            )
+        except Exception:  # noqa: BLE001, S110 - proceed with whatever rendered
+            pass
+
     intel = collect_detail_intelligence(page)
     result.update(extract_job_metadata(intel))
+
+    def _finish(status: str, *, tier: int | None = None, error: str | None = None) -> dict:
+        if followed_external and not result.get("application_url"):
+            result["application_url"] = followed_external
+        if status == "ok" and not result.get("application_url"):
+            status = "partial"
+        result["status"] = status
+        if tier is not None:
+            result["tier_used"] = tier
+        if error:
+            result["error"] = error
+        result["elapsed"] = time.time() - t0
+        return result
 
     # Meta's JSON-LD `description` is only the intro. Prefer the complete set
     # of rendered sections collected from the job detail container.
     meta_result = extract_from_meta_details(intel)
     if meta_result and meta_result.get("full_description"):
         result.update(meta_result)
-        result["tier_used"] = 1
-        result["status"] = "ok"
-        result["elapsed"] = time.time() - t0
-        return result
+        return _finish("ok", tier=1)
 
     # Microsoft's JSON-LD omits the Overview. Prefer the complete PCS/X API
     # payload used to render the page.
     microsoft_result = extract_from_microsoft_details(intel)
     if microsoft_result and microsoft_result.get("full_description"):
         result.update(microsoft_result)
-        result["tier_used"] = 1
-        result["status"] = "ok"
-        result["elapsed"] = time.time() - t0
-        return result
+        return _finish("ok", tier=1)
 
     # Apple exposes each description section separately in its router payload.
     # Run this before JSON-LD, which may contain only the Summary section.
     apple_result = extract_from_apple_hydration(intel)
     if apple_result and apple_result.get("full_description"):
         result.update(apple_result)
-        result["tier_used"] = 1
-        result["status"] = "ok"
-        result["elapsed"] = time.time() - t0
-        return result
+        return _finish("ok", tier=1)
 
     # Tier 1: JSON-LD
     json_ld_result = extract_from_json_ld(intel)
     if json_ld_result and json_ld_result.get("full_description"):
         result.update(json_ld_result)
-        result["tier_used"] = 1
         if not result.get("application_url"):
             apply = extract_apply_url_deterministic(page)
             if apply:
                 result["application_url"] = apply
-        result["status"] = "ok" if result.get("application_url") else "partial"
-        result["elapsed"] = time.time() - t0
-        return result
+        return _finish("ok" if result.get("application_url") or followed_external else "partial", tier=1)
 
     # Tier 2: Deterministic CSS
     desc = extract_description_deterministic(page)
@@ -190,10 +216,7 @@ def scrape_detail_page(page, url: str) -> dict:
     if desc:
         result["full_description"] = desc
         result["application_url"] = apply
-        result["tier_used"] = 2
-        result["status"] = "ok" if apply else "partial"
-        result["elapsed"] = time.time() - t0
-        return result
+        return _finish("ok" if apply or followed_external else "partial", tier=2)
 
     tier2_apply = apply
 
@@ -201,18 +224,15 @@ def scrape_detail_page(page, url: str) -> dict:
     llm_result = extract_with_llm(page, url)
     result["full_description"] = llm_result.get("full_description")
     result["application_url"] = llm_result.get("application_url") or tier2_apply
-    result["tier_used"] = 3
 
     if result.get("full_description"):
-        result["status"] = "ok" if result.get("application_url") else "partial"
-    elif result.get("application_url"):
-        result["status"] = "partial"
-    else:
-        result["status"] = "error"
-        result["error"] = "no data extracted"
-
-    result["elapsed"] = time.time() - t0
-    return result
+        return _finish(
+            "ok" if result.get("application_url") or followed_external else "partial",
+            tier=3,
+        )
+    if result.get("application_url") or followed_external:
+        return _finish("partial", tier=3)
+    return _finish("error", tier=3, error="no data extracted")
 
 
 def scrape_site_batch(
@@ -481,6 +501,9 @@ def stream_detail(
     linkedin_reset_count = reset_failed_linkedin_descriptions(conn)
     if linkedin_reset_count:
         log.info("LinkedIn: requeued %d failed descriptions", linkedin_reset_count)
+    gc_jobs_reset_count = reset_incomplete_gc_jobs_descriptions(conn)
+    if gc_jobs_reset_count:
+        log.info("GC Jobs: requeued %d leave-site descriptions", gc_jobs_reset_count)
 
     url_stats = resolve_all_urls(conn)
     log.info("URL resolution: %d resolved, %d absolute",
@@ -569,6 +592,9 @@ def run_enrichment(limit: int = 100, workers: int = 3) -> dict:
     linkedin_reset_count = reset_failed_linkedin_descriptions(conn)
     if linkedin_reset_count:
         log.info("LinkedIn: requeued %d failed descriptions", linkedin_reset_count)
+    gc_jobs_reset_count = reset_incomplete_gc_jobs_descriptions(conn)
+    if gc_jobs_reset_count:
+        log.info("GC Jobs: requeued %d leave-site descriptions", gc_jobs_reset_count)
 
     # URL resolution first
     url_stats = resolve_all_urls(conn)

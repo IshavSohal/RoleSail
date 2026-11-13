@@ -11,7 +11,10 @@ from rolesail.database import init_db
 from rolesail.scoring import latex, tailor
 from rolesail.scoring.tailor import (
     _build_tailor_prompt,
+    _latex_to_plain_text,
     build_source_bullet_catalog,
+    enforce_supported_must_have_skills,
+    job_requests_academic_awards,
     judge_tailored_resume,
     resolve_source_bullets,
     sort_experience_newest_first,
@@ -274,6 +277,12 @@ def test_tailoring_records_and_logs_attempt_failure(monkeypatch, caplog) -> None
     assert "failed JSON parsing for Cloud Engineer" in caplog.text
 
 
+def test_latex_times_survives_plain_text_conversion() -> None:
+    assert _latex_to_plain_text(r"reducing pipeline execution time by 3$\times$") == (
+        "reducing pipeline execution time by 3×"
+    )
+
+
 def test_source_bullet_catalog_extracts_latex_and_resolves_ids_verbatim() -> None:
     source = r"""
     \newcommand{\resumeItem}[1]{ignored #1}
@@ -347,6 +356,63 @@ def test_tailor_prompt_is_selection_only_and_ignores_bullet_length() -> None:
     assert '"bullet_ids"' in prompt
 
 
+def test_tailor_prompt_orders_bullets_by_relevance_and_uses_metrics_as_tie_breaker() -> None:
+    prompt = _build_tailor_prompt(_profile())
+    assert "Order each entity's bullet_ids from most job-relevant to least" in prompt
+    assert "later IDs are removed first" in prompt
+    assert "The entity rationale must still be true of the first two bullets" in prompt
+    assert "Use a concrete metric as a tie-breaker between similarly relevant bullets" in prompt
+    assert "Never select or promote a bullet just because its number is larger" in prompt
+    assert "Do not default to the same infrastructure projects" in prompt
+    assert "Include the full source-supported skills inventory" in prompt
+    assert "Prefer relevance ordering over deletion" in prompt
+    assert "Keep Co-op, PEY, Intern, or similar labels" in prompt
+
+
+def test_enforce_supported_must_have_skills_inserts_source_skills_first() -> None:
+    data = {
+        "keywords": {
+            "must_have_technical": ["LangGraph", "LLMs", "Go"],
+            "preferred_technical": ["PostgreSQL"],
+        },
+        "skills": {
+            "Languages": ["Python"],
+            "Technologies/Frameworks": ["Pinia", "Prisma"],
+            "Systems/DevOps": ["Git"],
+            "Databases/Storage": [],
+            "Concepts": [],
+        },
+    }
+    profile = {
+        "skills_boundary": {
+            "programming_languages": ["Python"],
+            "frameworks": ["LangGraph", "Pinia", "Prisma"],
+            "tools": ["Git", "LLMs", "PostgreSQL", "Redis"],
+        }
+    }
+
+    enforce_supported_must_have_skills(data, profile, "Technical Skills\nLanguages: Python")
+
+    assert data["skills"]["Technologies/Frameworks"][0] == "LangGraph"
+    assert "Pinia" in data["skills"]["Technologies/Frameworks"]
+    assert "Prisma" in data["skills"]["Technologies/Frameworks"]
+    assert data["skills"]["Concepts"][0] == "LLMs"
+    assert data["skills"]["Databases/Storage"][0] == "PostgreSQL"
+    assert "Redis" in data["skills"]["Databases/Storage"]
+    assert "Go" not in str(data["skills"])
+
+
+def test_academic_award_signal_is_detected() -> None:
+    assert job_requests_academic_awards({
+        "title": "New Grad",
+        "full_description": "Minimum 3.0 GPA and Dean's List preferred.",
+    })
+    assert not job_requests_academic_awards({
+        "title": "Software Engineer",
+        "full_description": "Build backend services.",
+    })
+
+
 def test_fit_one_page_removes_courses_then_awards(monkeypatch) -> None:
     def fake_compile(source: str) -> bytes:
         return source.encode()
@@ -371,6 +437,28 @@ def test_fit_one_page_removes_courses_then_awards(monkeypatch) -> None:
         "Removed Awards to reduce the resume to one page",
     ]
     assert audit["performed"] is True
+
+
+def test_fit_one_page_keeps_awards_until_bullets_are_exhausted(monkeypatch) -> None:
+    def fake_compile(source: str) -> bytes:
+        return source.encode()
+
+    def fake_pages(pdf: bytes) -> int:
+        source = pdf.decode()
+        return 1 if source.count(r"\resumeItem{") <= 14 else 2
+
+    monkeypatch.setattr(latex, "compile_latex", fake_compile)
+    monkeypatch.setattr(latex, "pdf_page_count", fake_pages)
+    monkeypatch.setattr(
+        latex,
+        "audit_visual_lines",
+        lambda pdf, data: {"performed": True, "complete": True, "threshold": 0.25, "awkward": []},
+    )
+
+    fitted, _, _, changes, _ = latex.fit_one_page(_resume_data(), _profile(), keep_awards=True)
+    assert fitted["awards"] == ["Engineering Award"]
+    assert fitted["courses"] == []
+    assert any(change.startswith("Removed the lowest-priority bullet") for change in changes)
 
 
 def test_visual_overflow_is_reported_without_rewriting_or_failing(monkeypatch) -> None:
@@ -428,6 +516,45 @@ def test_tailored_artifact_download_is_scoped_to_output_directory(tmp_path, monk
     conn.commit()
     with pytest.raises(PermissionError):
         load_tailored_artifact("https://example.com/job", "tex", conn)
+
+
+def test_retailoring_ignores_the_first_tailor_attempt_cap(tmp_path, monkeypatch) -> None:
+    output_dir = tmp_path / "tailored"
+    output_dir.mkdir()
+    resume_path = tmp_path / "resume.txt"
+    resume_path.write_text("Master resume", encoding="utf-8")
+    old_tex = output_dir / "Acme_Engineer_Tailored_Resume.tex"
+    old_tex.write_text("old tex", encoding="utf-8")
+
+    conn = init_db(tmp_path / "jobs.db")
+    url = "https://example.com/job/again"
+    conn.execute(
+        "INSERT INTO jobs (url, title, company, site, full_description, fit_score, "
+        "tailored_resume_path, tailor_attempts) VALUES (?, 'Engineer', 'Acme', "
+        "'example', 'Complete description', 8, ?, 5)",
+        (url, str(old_tex)),
+    )
+    conn.commit()
+
+    monkeypatch.setattr(tailor, "RESUME_PATH", resume_path)
+    monkeypatch.setattr(tailor, "RESUME_TEX_PATH", tmp_path / "missing.tex")
+    monkeypatch.setattr(tailor, "TAILORED_DIR", output_dir)
+    monkeypatch.setattr(tailor, "get_connection", lambda: conn)
+    monkeypatch.setattr(tailor, "load_profile", _profile)
+    monkeypatch.setattr(
+        tailor,
+        "tailor_resume",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("stop after selection")),
+    )
+
+    result = tailor.run_tailoring(target_url=url, replace_existing=True)
+
+    assert result["errors"] == 1
+    row = conn.execute(
+        "SELECT tailored_resume_path, tailor_attempts FROM jobs WHERE url = ?", (url,)
+    ).fetchone()
+    assert row["tailored_resume_path"] == str(old_tex)
+    assert row["tailor_attempts"] == 6
 
 
 def test_retailoring_replaces_artifacts_only_after_success(tmp_path, monkeypatch) -> None:

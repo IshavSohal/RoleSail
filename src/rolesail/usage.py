@@ -19,6 +19,7 @@ DEFAULT_RATES: dict[str, dict[str, float]] = {
     "gpt-4o-mini": {"input": 0.15, "output": 0.60, "cache_read": 0.075, "cache_write": 0.0},
     "gpt-5.6-luna": {"input": 0.20, "output": 1.20, "cache_read": 0.02, "cache_write": 0.25},
     "gemini-2.0-flash": {"input": 0.10, "output": 0.40, "cache_read": 0.025, "cache_write": 0.0},
+    "jev-latest": {"input": 0.042, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0},
 }
 
 _run_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("rolesail_run_id", default=None)
@@ -91,6 +92,8 @@ def rates_for(provider: str, model: str) -> dict[str, float] | None:
         return pricing["overrides"][model]
     if model in pricing["defaults"]:
         return pricing["defaults"][model]
+    if provider == "typesafe":
+        return DEFAULT_RATES["jev-latest"]
     if provider == "local":
         return {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0}
     return None

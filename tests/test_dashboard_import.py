@@ -471,7 +471,8 @@ def test_import_status_waits_for_automatic_score(db, monkeypatch) -> None:
     assert status["score"] == 8
 
 
-def test_mark_job_applied(db) -> None:
+def test_mark_job_applied_does_not_start_outreach(db, monkeypatch) -> None:
+    monkeypatch.setenv("OUTREACH_ENABLED", "true")
     imported = import_external_job("https://example.com/jobs/applied", db)
 
     result = mark_job_applied(imported["url"], db)
@@ -486,6 +487,8 @@ def test_mark_job_applied(db) -> None:
     ).fetchone()
     assert row["applied_at"] == result["applied_at"]
     assert row["apply_status"] == "manually_applied"
+    assert result["outreach"] is None
+    assert db.execute("SELECT 1 FROM outreach_batches").fetchone() is None
 
 
 def test_mark_job_applied_reports_missing_job(db) -> None:
@@ -863,6 +866,23 @@ def test_country_location_policy_does_not_treat_india_code_as_indiana(location: 
         "accept_unknown_locations": False,
     }
     assert not location_is_allowed(location, config)
+
+
+@pytest.mark.parametrize("location", ["Ehningen, DE", "Berlin, DE"])
+def test_country_location_policy_does_not_treat_germany_code_as_delaware(location: str) -> None:
+    config = {
+        "allowed_countries": ["Canada", "United States"],
+        "accept_unknown_locations": False,
+    }
+    assert not location_is_allowed(location, config)
+
+
+def test_country_location_policy_still_accepts_explicit_delaware() -> None:
+    config = {
+        "allowed_countries": ["Canada", "United States"],
+        "accept_unknown_locations": False,
+    }
+    assert location_is_allowed("Wilmington, Delaware, US", config)
 
 
 def test_country_allowlist_rejects_unscoped_remote_by_default() -> None:
@@ -1328,6 +1348,48 @@ def test_cancel_tailoring_removes_queued_job(tmp_path, monkeypatch) -> None:
         assert state["recent"][0]["status"] == "cancelled"
     finally:
         release.set()
+        server.server_close()
+
+
+def test_retailor_stays_available_after_five_attempts(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "tailoring-repeat.db"
+    conn = init_db(db_path)
+    url = "https://example.com/jobs/repeat"
+    conn.execute(
+        "INSERT INTO jobs (url, title, full_description, fit_score, "
+        "tailored_resume_path, tailor_attempts) VALUES (?, 'Engineer', ?, 8, ?, 5)",
+        (url, "Complete description", str(tmp_path / "old.tex")),
+    )
+    exhausted = "https://example.com/jobs/exhausted"
+    conn.execute(
+        "INSERT INTO jobs (url, title, full_description, fit_score, tailor_attempts) "
+        "VALUES (?, 'Engineer', ?, 8, 5)",
+        (exhausted, "Complete description"),
+    )
+    conn.commit()
+    monkeypatch.setattr(dashboard_tasks, "get_connection", lambda: get_connection(db_path))
+
+    jobs = {job["url"]: job for job in load_dashboard_jobs(conn)}
+    assert jobs[url]["can_retailor"] is True
+    assert jobs[url]["can_tailor"] is False
+    assert jobs[exhausted]["can_tailor"] is False
+    assert jobs[exhausted]["can_retailor"] is False
+
+    finished = threading.Event()
+
+    def execute(request):
+        assert request["replace_existing"] is True
+        finished.set()
+        return "complete", {"approved": 1, "failed": 0, "errors": 0}, None
+
+    monkeypatch.setattr(dashboard_tasks, "_run_tailoring_request", execute)
+    server = DashboardHTTPServer(("127.0.0.1", 0), DashboardRequestHandler)
+    try:
+        start_tailoring(server, target_url=url, replace_existing=True)
+        assert finished.wait(timeout=2)
+        with pytest.raises(ValueError, match="tailoring attempt limit"):
+            start_tailoring(server, target_url=exhausted)
+    finally:
         server.server_close()
 
 

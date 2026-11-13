@@ -58,7 +58,7 @@ def _edits(*ids):
     return [
         {
             "id": item_id,
-            "subject": f"Engineer application {item_id}",
+            "subject": f"Example Engineer application {item_id}",
             "body_text": "Hi Morgan,\n\nI'm Test, a Computer Science graduate from Example University "
                          "with experience in backend systems.",
         }
@@ -88,11 +88,26 @@ def test_creates_unsent_gmail_drafts_and_is_idempotent(batch_db):
     assert len(gmail.created) == 2
 
 
+def test_gmail_draft_rejects_subject_without_company(batch_db):
+    gmail = FakeGmail()
+
+    with pytest.raises(ValueError, match="subject must reference Example"):
+        create_gmail_drafts(
+            "batch-1",
+            [{**_edits("recipient-1")[0], "subject": "Engineer application"}],
+            confirmed_account="personal@gmail.com",
+            conn=batch_db,
+            gmail=gmail,
+        )
+
+    assert gmail.created == []
+
+
 def test_gmail_draft_creation_removes_manual_hard_wraps(batch_db):
     gmail = FakeGmail()
     edits = [{
         "id": "recipient-1",
-        "subject": "Engineer application",
+        "subject": "Example Engineer application",
         "body_text": "Hi Morgan,\n\nI'm Test, a Computer Science graduate from Example University "
                      "with experience\nin backend systems. I applied for the Engineer role.",
     }]
@@ -118,7 +133,7 @@ def test_gmail_draft_creation_rechecks_edited_introduction(batch_db, monkeypatch
         "Hi Morgan,\n\nI'm Ishav, a recent Computer Science graduate from the University of Toronto "
         "with AI infrastructure and backend systems."
     )
-    edit = {"id": "recipient-1", "subject": "Engineer application", "body_text": bad_intro}
+    edit = {"id": "recipient-1", "subject": "Example Engineer application", "body_text": bad_intro}
 
     with pytest.raises(ValueError, match="biographical sentence must begin exactly"):
         create_gmail_drafts(
