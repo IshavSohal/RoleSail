@@ -161,7 +161,7 @@ def _header(profile: dict, master_resume_text: str = "") -> str:
     )
 
 
-def _education(entries: object) -> str:
+def _education(entries: object, awards: object = None) -> str:
     if not isinstance(entries, list) or not entries:
         return ""
     rows: list[str] = []
@@ -177,7 +177,19 @@ def _education(entries: object) -> str:
         )
     if not rows:
         return ""
-    return "\\section{Education}\n  \\resumeSubHeadingListStart\n" + "\n".join(rows) + "\n  \\resumeSubHeadingListEnd"
+    award_items = ""
+    if isinstance(awards, list):
+        rendered_awards = "\n".join(
+            f"        \\resumeItem{{{escape_latex(award)}}}" for award in awards if str(award).strip()
+        )
+        if rendered_awards:
+            award_items = f"\n      \\resumeItemListStart\n{rendered_awards}\n      \\resumeItemListEnd"
+    return (
+        "\\section{Education}\n  \\resumeSubHeadingListStart\n"
+        + "\n".join(rows)
+        + award_items
+        + "\n  \\resumeSubHeadingListEnd"
+    )
 
 
 def _experience(entries: object) -> str:
@@ -279,11 +291,10 @@ def render_resume_tex(
     template = TEMPLATE_PATH.read_text(encoding="utf-8")
     replacements = {
         "@@HEADER@@": _header(profile, master_resume_text),
-        "@@EDUCATION@@": _education(data.get("education")),
+        "@@EDUCATION@@": _education(data.get("education"), data.get("awards")),
         "@@EXPERIENCE@@": _experience(data.get("experience")),
         "@@PROJECTS@@": _projects(data.get("projects")),
         "@@COURSES@@": _simple_section("Relevant Courses", data.get("courses")),
-        "@@AWARDS@@": _simple_section("Awards", data.get("awards")),
         "@@SKILLS@@": _skills(data.get("skills")),
     }
     for marker, content in replacements.items():
@@ -496,11 +507,13 @@ def fit_one_page(
                 audit = checked_audit(pdf)
                 return fitted, source, pdf, changes, audit
 
-    # Remove one lowest-priority selected bullet per compile, retaining at
-    # least two bullets on every selected entity and never removing an entity.
-    entries = list(reversed(fitted.get("projects", []))) + list(reversed(fitted.get("experience", [])))
+    # Drop optional fifth bullets before trimming the usual selections.
+    experiences = list(reversed(fitted.get("experience", [])))
+    entries = list(reversed(fitted.get("projects", []))) + experiences
     while pdf_page_count(pdf) > 1:
-        candidate = next((entry for entry in entries if len(entry.get("bullets", [])) > 2), None)
+        candidate = next((entry for entry in experiences if len(entry.get("bullets", [])) == 5), None)
+        if candidate is None:
+            candidate = next((entry for entry in entries if len(entry.get("bullets", [])) > 2), None)
         if candidate is None:
             if keep_awards and fitted.get("awards"):
                 fitted["awards"] = []

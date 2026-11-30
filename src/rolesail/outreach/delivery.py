@@ -17,7 +17,7 @@ from rolesail.outreach.apollo import ApolloClient, ApolloError
 from rolesail.outreach.composition import (
     _flowing_email_body,
     _require_company_in_subjects,
-    _require_valid_reviewed_introductions,
+    _require_safe_reviewed_messages,
 )
 from rolesail.outreach.repository import _batch_row, get_batch, is_suppressed
 
@@ -390,7 +390,7 @@ def create_gmail_drafts(
         str(job["company"] or ""),
         [edit for edit in edits if selected[edit[0]]["status"] != "drafted"],
     )
-    _require_valid_reviewed_introductions(edits)
+    _require_safe_reviewed_messages(edits)
 
     conn.execute("SAVEPOINT gmail_draft_approval")
     try:
@@ -522,7 +522,7 @@ def approve_batch(
     if len(set(selected_ids)) != len(selected_ids):
         raise ValueError("A recipient can only be selected once")
     _require_company_in_subjects(str(job["company"] or ""), normalized_edits)
-    _require_valid_reviewed_introductions(normalized_edits)
+    _require_safe_reviewed_messages(normalized_edits)
     settings = schedule_settings()
     conn.execute("SAVEPOINT approve_outreach")
     try:

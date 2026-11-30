@@ -51,11 +51,6 @@ PROHIBITED_PHRASES = (
     "buy now",
     "make money",
 )
-ISHAV_INTRO_PREFIX = (
-    "I'm Ishav, a recent Computer Science graduate from the University of Toronto with experience in "
-)
-
-
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -200,9 +195,6 @@ from rolesail.outreach.composition import (
     _extract_json,
     _flowing_email_body,
     _generate_messages,
-    _introduction_employer,
-    _introduction_errors,
-    _introduction_sentence,
     _location_contains,
     _location_preference,
     _location_queries,
@@ -212,7 +204,7 @@ from rolesail.outreach.composition import (
     _normalized_message,
     _outreach_job_link,
     _parse_message_output,
-    _require_valid_reviewed_introductions,
+    _require_safe_reviewed_messages,
     _resolve_organization,
     _role_terms,
     _workday_tenant_alias,

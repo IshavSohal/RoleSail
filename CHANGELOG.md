@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   posting dates, locations, and available compensation.
 
 ### Changed
+- Retained academic awards now remain within the Education section of tailored resumes
+  instead of being promoted to a standalone Awards section.
 - Outreach drafts cite the chosen accomplishment's most relevant resume metric when one is
   stated, and drafts whose proof uses numbers absent from the resume or supplied sources are
   sent back for repair or marked as needing edits.

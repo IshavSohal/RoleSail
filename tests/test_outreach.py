@@ -14,7 +14,6 @@ from rolesail.outreach.apollo import ApolloClient, ApolloError
 from rolesail.outreach.service import (
     _flowing_email_body,
     _generate_messages,
-    _introduction_employer,
     _master_resume_context,
     _message_errors,
     _next_eligible_time,
@@ -384,12 +383,8 @@ def test_prepare_review_and_send_are_idempotent(outreach_db, monkeypatch):
     assert [item["status"] for item in sent["recipients"]].count("excluded") == 3
 
 
-def test_approval_rechecks_edited_introduction(outreach_db, monkeypatch):
+def test_approval_rechecks_edited_message_safety(outreach_db, monkeypatch):
     monkeypatch.setenv("APOLLO_EMAIL_ACCOUNT_ID", "mailbox-1")
-    monkeypatch.setattr(
-        "rolesail.outreach.service.config.load_profile",
-        lambda: {"personal": {"full_name": "Ishav Sohal"}},
-    )
     outreach_db.execute(
         "INSERT INTO outreach_batches (id, job_url, status, created_at, updated_at) "
         "VALUES ('batch-1', 'https://jobs.example.com/backend', 'ready_for_review', 'now', 'now')"
@@ -401,13 +396,13 @@ def test_approval_rechecks_edited_introduction(outreach_db, monkeypatch):
         "'needs_edit', 'now', 'now')"
     )
     outreach_db.commit()
-    bad_intro = (
-        "Hi Morgan,\n\nI'm Ishav, a recent Computer Science graduate from the University of Toronto "
-        "with AI infrastructure and backend systems."
+    unsafe_body = (
+        "Hi Morgan,\n\nI wanted to reach out after applying for Example's Backend Engineer role. "
+        "I've built reliable Python services and was curious about the team's current focus."
     )
-    edit = {"id": "recipient-1", "subject": "Example Backend Engineer application", "body_text": bad_intro}
+    edit = {"id": "recipient-1", "subject": "Example Backend Engineer application", "body_text": unsafe_body}
 
-    with pytest.raises(ValueError, match="biographical sentence must begin exactly"):
+    with pytest.raises(ValueError, match="prohibited phrase: i wanted to reach out"):
         approve_batch("batch-1", [edit], confirmed=True, conn=outreach_db)
 
     row = outreach_db.execute(
@@ -415,7 +410,10 @@ def test_approval_rechecks_edited_introduction(outreach_db, monkeypatch):
     ).fetchone()
     assert (row["status"], row["body_text"]) == ("needs_edit", "Original body")
 
-    edit["body_text"] = bad_intro.replace("with AI infrastructure", "with experience in AI infrastructure")
+    edit["body_text"] = unsafe_body.replace(
+        "I wanted to reach out after applying for",
+        "I applied for",
+    )
     scheduled = approve_batch("batch-1", [edit], confirmed=True, conn=outreach_db)
     assert scheduled["status"] == "scheduled"
 

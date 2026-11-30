@@ -205,12 +205,15 @@ def validate_json_fields(
     for name in sorted(duplicate_project_names, key=str.casefold):
         errors.append(f"Duplicate project name: '{name}' is selected more than once")
 
-    for entry in entities:
-        bullets = entry.get("bullets", []) if isinstance(entry, dict) else []
-        if not isinstance(bullets, list) or not 1 <= len(bullets) <= 4:
-            errors.append(f"Entity '{entry.get('entity_id', '?')}' must contain 1-4 bullets")
-        elif len(bullets) < 3:
-            warnings.append(f"Entity '{entry.get('entity_id', '?')}' contains fewer than 3 bullets")
+    for entries, limit in ((experience, 5), (projects, 4)):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            bullets = entry.get("bullets", [])
+            if not isinstance(bullets, list) or not 1 <= len(bullets) <= limit:
+                errors.append(f"Entity '{entry.get('entity_id', '?')}' must contain 1-{limit} bullets")
+            elif len(bullets) < 3:
+                warnings.append(f"Entity '{entry.get('entity_id', '?')}' contains fewer than 3 bullets")
 
     # Skills: source-only, using profile boundary plus the uploaded resume itself.
     if isinstance(data["skills"], dict):

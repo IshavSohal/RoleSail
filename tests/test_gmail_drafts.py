@@ -123,19 +123,15 @@ def test_gmail_draft_creation_removes_manual_hard_wraps(batch_db):
     assert recipient["body_text"] == expected
 
 
-def test_gmail_draft_creation_rechecks_edited_introduction(batch_db, monkeypatch):
-    monkeypatch.setattr(
-        "rolesail.outreach.service.config.load_profile",
-        lambda: {"personal": {"full_name": "Ishav Sohal"}},
-    )
+def test_gmail_draft_creation_rechecks_edited_message_safety(batch_db):
     gmail = FakeGmail()
-    bad_intro = (
-        "Hi Morgan,\n\nI'm Ishav, a recent Computer Science graduate from the University of Toronto "
-        "with AI infrastructure and backend systems."
+    unsafe_body = (
+        "Hi Morgan,\n\nI wanted to reach out after applying for Example's Engineer role. "
+        "I've built reliable Python services and was curious about the team's current focus."
     )
-    edit = {"id": "recipient-1", "subject": "Example Engineer application", "body_text": bad_intro}
+    edit = {"id": "recipient-1", "subject": "Example Engineer application", "body_text": unsafe_body}
 
-    with pytest.raises(ValueError, match="biographical sentence must begin exactly"):
+    with pytest.raises(ValueError, match="prohibited phrase: i wanted to reach out"):
         create_gmail_drafts(
             "batch-1", [edit], confirmed_account="personal@gmail.com", conn=batch_db, gmail=gmail,
         )
@@ -146,7 +142,10 @@ def test_gmail_draft_creation_rechecks_edited_introduction(batch_db, monkeypatch
     ).fetchone()
     assert (row["status"], row["body_text"]) == ("ready", "Original body")
 
-    edit["body_text"] = bad_intro.replace("with AI infrastructure", "with experience in AI infrastructure")
+    edit["body_text"] = unsafe_body.replace(
+        "I wanted to reach out after applying for",
+        "I applied for",
+    )
     result = create_gmail_drafts(
         "batch-1", [edit], confirmed_account="personal@gmail.com", conn=batch_db, gmail=gmail,
     )

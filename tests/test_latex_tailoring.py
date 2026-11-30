@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
+import httpx
 import pytest
 
 from rolesail import config
@@ -101,6 +103,17 @@ def test_supported_template_preserves_style_and_escapes_content() -> None:
     assert r"10\%" in source
     assert r"Ada\_Lovelace" in source
     assert "@@" not in source
+
+
+def test_awards_remain_inside_education_instead_of_becoming_a_section() -> None:
+    source = latex.render_resume_tex(_resume_data(), _profile())
+
+    education = source.index(r"\section{Education}")
+    award = source.index(r"\resumeItem{Engineering Award}")
+    experience = source.index(r"\section{Experience}")
+
+    assert education < award < experience
+    assert r"\section{Awards}" not in source
 
 
 def test_header_is_preserved_from_master_resume() -> None:
@@ -358,6 +371,8 @@ def test_tailor_prompt_is_selection_only_and_ignores_bullet_length() -> None:
 
 def test_tailor_prompt_orders_bullets_by_relevance_and_uses_metrics_as_tie_breaker() -> None:
     prompt = _build_tailor_prompt(_profile())
+    assert "Maximum 5 per professional experience and 4 per project" in prompt
+    assert "that the first four do not already demonstrate" in prompt
     assert "Order each entity's bullet_ids from most job-relevant to least" in prompt
     assert "later IDs are removed first" in prompt
     assert "The entity rationale must still be true of the first two bullets" in prompt
@@ -367,6 +382,75 @@ def test_tailor_prompt_orders_bullets_by_relevance_and_uses_metrics_as_tie_break
     assert "Include the full source-supported skills inventory" in prompt
     assert "Prefer relevance ordering over deletion" in prompt
     assert "Keep Co-op, PEY, Intern, or similar labels" in prompt
+
+
+@pytest.mark.parametrize(("section", "count", "limit"), [("experience", 6, 5), ("projects", 5, 4)])
+def test_tailoring_enforces_section_bullet_limits(section, count, limit) -> None:
+    data = _resume_data()
+    data[section][0]["bullets"] = ["Existing source bullet"] * count
+
+    result = validate_json_fields(data, _profile(), mode="lenient")
+
+    assert not result["passed"]
+    assert any(f"must contain 1-{limit} bullets" in error for error in result["errors"])
+
+
+@pytest.mark.parametrize(
+    ("signal_id", "review", "expected_count"),
+    [
+        ("bullet_005", '{"experience_1": true}', 5),
+        ("bullet_005", '{"experience_1": false}', 4),
+        ("bullet_005", '{"experience_1": "true"}', 4),
+        ("bullet_005", "invalid response", 4),
+        ("bullet_005", httpx.ReadTimeout("unavailable"), 4),
+        ("bullet_004", None, 4),
+        (None, None, 4),
+    ],
+)
+def test_tailoring_keeps_only_reviewed_fifth_bullets(monkeypatch, signal_id, review, expected_count) -> None:
+    data = _resume_data()
+    experience = data["experience"][0]
+    experience["bullets"].extend(["Documented APIs", "Led production incident response"])
+    if signal_id is not None:
+        experience["fifth_bullet_signal"] = {
+            "bullet_id": signal_id,
+            "job_requirement": "production incident response",
+            "reason": "Shows operational ownership",
+        }
+    source_lines = [_master_source()]
+    for entry in data["experience"] + data["projects"]:
+        entry["bullet_ids"] = []
+        for bullet in entry.pop("bullets"):
+            source_lines.append(f"- {bullet}")
+            entry["bullet_ids"].append(f"bullet_{len(source_lines) - 1:03d}")
+
+    class Client:
+        def chat(self, messages, **kwargs):
+            if messages[0]["content"].startswith("You are a senior technical recruiter"):
+                return json.dumps(data)
+            assert review is not None
+            payload = json.loads(messages[-1]["content"])
+            assert "Own production incident response" in payload["target_job"]
+            assert payload["experiences"]["experience_1"]["bullets"][-1] == "Led production incident response"
+            if isinstance(review, Exception):
+                raise review
+            return review
+
+    monkeypatch.setattr(tailor, "get_client", Client)
+    tailored, report = tailor_resume(
+        "\n".join(source_lines),
+        {"title": "Engineer", "full_description": "Own production incident response"},
+        _profile(),
+        max_retries=0,
+        validation_mode="lenient",
+    )
+
+    assert report["status"] == "approved"
+    entry = report["structured_data"]["experience"][0]
+    assert len(entry["bullets"]) == expected_count
+    assert "fifth_bullet_signal" not in entry
+    assert ("- Led production incident response" in tailored) == (expected_count == 5)
+    assert "- Documented APIs" in tailored
 
 
 def test_enforce_supported_must_have_skills_inserts_source_skills_first() -> None:
@@ -419,7 +503,7 @@ def test_fit_one_page_removes_courses_then_awards(monkeypatch) -> None:
 
     def fake_pages(pdf: bytes) -> int:
         source = pdf.decode()
-        return 2 if "Relevant Courses" in source or "Awards" in source else 1
+        return 2 if "Relevant Courses" in source or "Engineering Award" in source else 1
 
     monkeypatch.setattr(latex, "compile_latex", fake_compile)
     monkeypatch.setattr(latex, "pdf_page_count", fake_pages)
@@ -459,6 +543,20 @@ def test_fit_one_page_keeps_awards_until_bullets_are_exhausted(monkeypatch) -> N
     assert fitted["awards"] == ["Engineering Award"]
     assert fitted["courses"] == []
     assert any(change.startswith("Removed the lowest-priority bullet") for change in changes)
+
+
+def test_fit_one_page_drops_fifth_experience_bullet_before_project_bullets(monkeypatch) -> None:
+    data = _resume_data()
+    data["experience"][0]["bullets"].extend(["Fourth source bullet", "Fifth source bullet"])
+    monkeypatch.setattr(latex, "compile_latex", lambda source: source.encode())
+    monkeypatch.setattr(latex, "pdf_page_count", lambda pdf: 2 if b"Fifth source bullet" in pdf else 1)
+    monkeypatch.setattr(latex, "audit_visual_lines", lambda pdf, resume: {})
+
+    fitted, source, _, _, _ = latex.fit_one_page(data, _profile())
+
+    assert fitted["experience"][0]["bullets"] == data["experience"][0]["bullets"][:4]
+    assert fitted["projects"] == data["projects"]
+    assert "Fifth source bullet" not in source
 
 
 def test_visual_overflow_is_reported_without_rewriting_or_failing(monkeypatch) -> None:

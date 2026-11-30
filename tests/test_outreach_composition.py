@@ -9,10 +9,10 @@ from rolesail.outreach.apollo import ApolloClient, ApolloError
 from rolesail.outreach.composition import (
     _flowing_email_body,
     _generate_messages,
-    _introduction_employer,
+    _low_effort_question_errors,
     _message_errors,
     _outreach_job_link,
-    _require_valid_reviewed_introductions,
+    _require_safe_reviewed_messages,
     _resolve_organization,
     _subject_references_company,
     rank_people,
@@ -35,8 +35,8 @@ def test_message_validation_rejects_generic_spammy_draft():
     failures = " ".join(errors["person-1"])
     assert "reply or forward" in failures
     assert "prohibited phrase" in failures
-    assert "70-120" in failures
-    assert "job title" in failures
+    assert "45-80" in failures
+    assert "identify the role" in failures
 
 
 def test_message_validation_requires_company_in_subject():
@@ -55,147 +55,117 @@ def test_message_validation_requires_company_in_subject():
     assert not _subject_references_company("Backend opportunity", "The Example, Inc.")
 
 
-def test_message_validation_allows_a_hook_before_the_short_biography():
-    base = {
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Is my distributed-systems experience relevant to this role?",
+        "Does the hiring process weight backend depth more heavily?",
+        "Does team matching happen before interviews?",
+    ],
+)
+def test_closing_question_does_not_evaluate_candidacy_or_hiring_logistics(question):
+    assert (
+        "closing question must explore the work rather than evaluate candidacy or hiring logistics"
+        in _low_effort_question_errors(question)
+    )
+
+
+def test_closing_question_can_explore_the_work():
+    assert _low_effort_question_errors(
+        "Does the team focus more on platform reliability or feature delivery?"
+    ) == []
+
+
+def test_message_validation_accepts_concise_note_without_biography_or_metric():
+    message = {
         "person_id": "person-1",
-        "subject": "Backend Engineer application",
+        "subject": "Example backend systems",
+        "body_text": (
+            "Hi Morgan,\n\n"
+            "I applied for Example's Backend Engineer role. The focus on reliable Python services caught my "
+            "eye. I've built production Python systems where clear failure handling mattered, and the overlap "
+            "felt worth asking about.\n\n"
+            "Does the team spend more time building new services or improving existing ones?\n\n"
+            "Best,\nIshav Sohal"
+        ),
         "used_facts": ["The role focuses on reliable systems"],
     }
-    job = {"title": "Backend Engineer", "location": "Toronto, Ontario"}
+    job = {"title": "Backend Engineer", "company": "Example", "location": "Toronto, Ontario"}
     recipient = [{"person_id": "person-1", "first_name": "Morgan"}]
-    hook = (
-        "Hi Morgan,\n\nThe team's focus on reliable services stood out after I applied for "
-        "the Backend Engineer role.\n\n"
-    )
-    remainder = (
-        " My production Python work maps closely to that need.\n\nDoes the team prioritize "
-        "delivery speed or service reliability more often?"
-        "\n\nThanks,\nIshav Sohal"
-    )
-    bad = {
-        **base,
-        "body_text": (
-            hook + "I'm Ishav, and I've worked on backend and distributed-systems projects "
-            "where I had to think carefully about scalability, caching, fault tolerance, and latency."
-            + remainder
-        ),
-    }
-    good = {
-        **base,
-        "body_text": (
-            hook + "I'm Ishav, a recent Computer Science graduate from the University of Toronto "
-            "with experience in backend systems and AI infrastructure."
-            + remainder
-        ),
-    }
-    missing_experience = {
-        **good,
-        "body_text": good["body_text"].replace(
-            "with experience in backend systems and AI infrastructure",
-            "with AI infrastructure and backend systems",
-        ),
-    }
+    assert _message_errors(job, recipient, [message], "Ishav Sohal") == {}
 
-    bad_failures = _message_errors(
-        job, recipient, [bad], "Ishav Sohal", "FGF Brands"
-    )["person-1"]
-    good_failures = _message_errors(
-        job, recipient, [good], "Ishav Sohal", "FGF Brands"
-    ).get("person-1", [])
-    missing_experience_failures = _message_errors(
-        job, recipient, [missing_experience], "Ishav Sohal", "FGF Brands"
-    )["person-1"]
-
-    assert "biographical sentence does not establish the candidate's education" in bad_failures
-    assert any("biographical sentence must begin exactly" in failure for failure in bad_failures)
-    assert not any("biographical sentence" in failure for failure in good_failures)
     open_ended = {
-        **good,
-        "body_text": good["body_text"].replace(
-            "Does the team prioritize delivery speed or service reliability more often?",
+        **message,
+        "body_text": message["body_text"].replace(
+            "Does the team spend more time building new services or improving existing ones?",
             "What is the team's biggest engineering challenge right now?",
         ),
     }
     assert (
         "closing question must be closed-ended and begin with a direct yes/no auxiliary"
-        in _message_errors(job, recipient, [open_ended], "Ishav Sohal", "FGF Brands")["person-1"]
+        in _message_errors(job, recipient, [open_ended], "Ishav Sohal")["person-1"]
     )
     unnatural = {
-        **good,
-        "body_text": good["body_text"].replace(
-            "applied for the Backend Engineer role",
-            "applied for the exact Backend Engineer role",
+        **message,
+        "body_text": message["body_text"].replace(
+            "applied for Example's Backend Engineer role",
+            "applied for the exact Backend Engineer role at Example",
         ),
     }
     assert "message unnaturally describes the opening as an exact role" in _message_errors(
-        job, recipient, [unnatural], "Ishav Sohal", "FGF Brands"
+        job, recipient, [unnatural], "Ishav Sohal"
     )["person-1"]
     weak_transition = {
-        **good,
-        "body_text": good["body_text"].replace(
-            "The team's focus on reliable services stood out after I applied for the Backend Engineer role.",
-            "The team's developers work across mobile and web applications, so I applied for the Backend Engineer role.",
+        **message,
+        "body_text": message["body_text"].replace(
+            "I applied for Example's Backend Engineer role.",
+            "Example builds mobile and web applications, so I applied for the Backend Engineer role.",
         ),
     }
     assert "message uses prohibited phrase: so i applied" in _message_errors(
-        job, recipient, [weak_transition], "Ishav Sohal", "FGF Brands"
+        job, recipient, [weak_transition], "Ishav Sohal"
     )["person-1"]
     em_dash = {
-        **good,
-        "body_text": good["body_text"].replace(
-            "My production Python work maps closely to that need.",
-            "My production Python work maps closely to that need—especially its reliability focus.",
+        **message,
+        "body_text": message["body_text"].replace(
+            "The focus on reliable Python services caught my eye.",
+            "The focus on reliable Python services caught my eye—especially the reliability work.",
         ),
     }
     assert "message uses an em dash" in _message_errors(
-        job, recipient, [em_dash], "Ishav Sohal", "FGF Brands"
+        job, recipient, [em_dash], "Ishav Sohal"
     )["person-1"]
     meeting_ask = {
-        **good,
-        "body_text": good["body_text"].replace(
-            "Does the team prioritize delivery speed or service reliability more often?",
+        **message,
+        "body_text": message["body_text"].replace(
+            "Does the team spend more time building new services or improving existing ones?",
             "Would you be open to a 15-minute chat?",
         ),
     }
     assert "first-touch message asks for a chat, call, or meeting" in _message_errors(
-        job, recipient, [meeting_ask], "Ishav Sohal", "FGF Brands"
+        job, recipient, [meeting_ask], "Ishav Sohal"
     )["person-1"]
     objectifying = {
-        **good,
-        "body_text": good["body_text"].replace(
-            "The team's focus on reliable services stood out after I applied for "
-            "the Backend Engineer role.",
-            "Example's scale drew me to apply for the Backend Engineer role. As a "
+        **message,
+        "body_text": message["body_text"].replace(
+            "I applied for Example's Backend Engineer role.",
+            "I applied for Example's Backend Engineer role. As a "
             "Senior Technical Solutions Developer, your perspective makes you a "
             "useful person to ask about the advertised work.",
         ),
     }
     objectifying_failures = _message_errors(
-        job, recipient, [objectifying], "Ishav Sohal", "FGF Brands"
+        job, recipient, [objectifying], "Ishav Sohal"
     )["person-1"]
     assert "message uses prohibited phrase: useful person" in objectifying_failures
     assert "message uses prohibited phrase: your perspective makes you" in objectifying_failures
-    collegial = {
-        **good,
-        "body_text": good["body_text"].replace(
-            "The team's focus on reliable services stood out after I applied for "
-            "the Backend Engineer role.",
-            "Example's scale drew me to apply for the Backend Engineer role. Your "
-            "work as a Senior Technical Solutions Developer is close to the systems "
-            "work in this opening.",
-        ),
-    }
-    collegial_failures = _message_errors(
-        job, recipient, [collegial], "Ishav Sohal", "FGF Brands"
-    ).get("person-1", [])
-    assert not any("prohibited phrase" in failure for failure in collegial_failures)
-    assert any(
-        "biographical sentence must begin exactly" in failure
-        for failure in missing_experience_failures
+    shortened_role = message["body_text"].replace(
+        "Example's Backend Engineer role", "Example's backend role"
     )
+    assert _message_errors(job, recipient, [{**message, "body_text": shortened_role}], "Ishav Sohal") == {}
 
 
-def test_message_validation_rejects_proof_moved_to_question_paragraph():
+def test_message_validation_rejects_setup_moved_to_question_paragraph():
     message = {
         "person_id": "person-1",
         "subject": "CoreWeave Software and AI",
@@ -218,8 +188,10 @@ def test_message_validation_rejects_proof_moved_to_question_paragraph():
         "Ishav Sohal",
     )["person-1"]
 
-    assert "second prose paragraph must include one relevant project or experience after the introduction" in failures
-    assert "third prose paragraph must contain only the closing question" in failures
+    assert (
+        "message must combine motivation and any candidate proof in one paragraph followed by a separate question"
+        in failures
+    )
 
 
 def test_message_validation_rejects_proof_metrics_missing_from_sources():
@@ -273,24 +245,7 @@ def test_message_validation_rejects_proof_metrics_missing_from_sources():
     assert not any("numbers not stated" in failure for failure in unchecked)
 
 
-def test_current_employer_is_inferred_from_explicit_writing_sample():
-    profile = {"experience": {"current_title": "AI Solutions Engineer"}}
-    samples = [(
-        "I'm a recent CS graduate from UofT, and I'm currently working as an "
-        "AI Solutions Engineer at FGF Brands."
-    )]
-
-    assert _introduction_employer(profile, samples) == "FGF Brands"
-
-
-def test_review_gate_rejects_so_i_applied_in_saved_draft(monkeypatch):
-    monkeypatch.setattr(
-        "rolesail.outreach.composition.config.load_profile",
-        lambda: {
-            "personal": {"full_name": "Ishav Sohal"},
-            "outreach": {"signature": "Ishav Sohal"},
-        },
-    )
+def test_review_gate_rejects_unsafe_wording_without_requiring_biography():
     body = (
         "Hi Morgan,\n\nKonrad's developers work across mobile and web applications, "
         "so, I recently applied for the Software Developer role. "
@@ -299,14 +254,18 @@ def test_review_gate_rejects_so_i_applied_in_saved_draft(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="prohibited phrase: so i applied"):
-        _require_valid_reviewed_introductions([("recipient-1", "Software Developer", body)])
+        _require_safe_reviewed_messages([("recipient-1", "Software Developer", body)])
 
     body_without_prohibited_phrase = body.replace(
         "Konrad's developers work across mobile and web applications, so, I recently applied for",
         "Konrad's mission drew me to apply for",
     )
+    _require_safe_reviewed_messages([
+        ("recipient-1", "Software Developer", body_without_prohibited_phrase)
+    ])
+
     with pytest.raises(ValueError, match="message uses an em dash"):
-        _require_valid_reviewed_introductions([
+        _require_safe_reviewed_messages([
             ("recipient-1", "Software Developer — Konrad", body_without_prohibited_phrase)
         ])
 
@@ -317,7 +276,7 @@ def test_review_gate_rejects_so_i_applied_in_saved_draft(monkeypatch):
         "useful person to ask about the advertised work.",
     )
     with pytest.raises(ValueError, match="prohibited phrase: useful person"):
-        _require_valid_reviewed_introductions([
+        _require_safe_reviewed_messages([
             ("recipient-1", "Software Developer", objectifying_body)
         ])
 
@@ -352,7 +311,7 @@ def test_message_validation_allows_only_the_saved_posting_link():
         "location": "Toronto, Ontario",
     }
     body = (
-        "Hi Morgan,\n\nExample's focus on reliable systems drew me to apply for the Backend Engineer role.\n\n"
+        "Hi Morgan,\n\nExample's focus on reliable systems drew me to apply for the Backend Engineer role. "
         "I'm Test, a recent Computer Science graduate from Example University with experience in backend systems. "
         "I've worked on production Python services and kept them maintainable as they grew, balancing careful "
         "changes with steady delivery.\n\n"
@@ -395,15 +354,13 @@ def test_generation_prompt_enforces_voice_and_human_wording(monkeypatch):
             captured["prompt"] = prompt
             return json.dumps([{
                 "person_id": "person-1",
-                "subject": "Backend Engineer team question",
+                "subject": "Example backend systems",
                 "body_text": (
-                    "Hi Morgan,\n\nI recently applied for the Backend Engineer role in Toronto, Ontario. "
-                    "The focus on reliable Python services caught my attention because I have built and maintained "
-                    "production Python systems where clear failure handling mattered. Your work as an engineering "
-                    "manager seems close enough to the team for a practical view without assuming you are involved "
-                    "in hiring. If you have a moment, I would appreciate hearing which habits help new engineers "
-                    "contribute well on this kind of platform team. No worries if you are not the right person to "
-                    "ask.\n\nThanks,\nTest User"
+                    "Hi Morgan,\n\nI applied for Example's Backend Engineer role. The focus on reliable Python "
+                    "services caught my eye. I've built production Python systems where clear failure handling "
+                    "mattered, and the overlap felt worth asking about.\n\nDoes the team spend more time building "
+                    "new services or improving existing ones?\n\nRole: https://jobs.example.com/backend\n\n"
+                    "Thanks,\nTest User"
                 ),
                 "used_facts": ["The role focuses on reliable Python services"],
             }])
@@ -442,43 +399,37 @@ def test_generation_prompt_enforces_voice_and_human_wording(monkeypatch):
     )
 
     assert len(messages) == 1
+    assert messages[0]["validation_errors"] == []
     assert "Silently infer the candidate's recurring formality" in captured["prompt"]
+    assert "45-80 words" in captured["prompt"]
+    assert "Use one compact context paragraph" in captured["prompt"]
+    assert "never insert a standalone resume-fact paragraph" in captured["prompt"]
+    assert "Do not force a biography" in captured["prompt"]
+    assert "A metric is optional, not required" in captured["prompt"]
+    assert "A recognizable shortened title is fine" in captured["prompt"]
+    assert "give one specific, source-backed reason" in captured["prompt"]
+    assert "kind of work the candidate wants to keep doing" in captured["prompt"]
+    assert "Use the same core motivation across every recipient" in captured["prompt"]
+    assert "mention at most two tools" in captured["prompt"]
+    assert "motivation and candidate experience as one connected thought" in captured["prompt"]
+    assert "not merely because it is the strongest accomplishment in isolation" in captured["prompt"]
+    assert 'Never follow the motivation with a bare new sentence beginning "At [employer], I"' in captured["prompt"]
+    assert "omit candidate proof rather than forcing a disconnected resume detail" in captured["prompt"]
+    assert "never infer causation, feedback, iteration, user motivation" in captured["prompt"]
+    assert "reserve the feedback topic for the closing question" in captured["prompt"]
+    assert "Never ask the recipient to evaluate the candidate's qualifications" in captured["prompt"]
+    assert "Avoid hiring-process and application-logistics questions" in captured["prompt"]
+    assert "underlying reason for wanting this job consistent" in captured["prompt"]
+    assert "Do not add typos or fake quirks" in captured["prompt"]
     assert "never hard-wrap prose or insert a newline within a paragraph" in captured["prompt"]
     assert "Format the sign-off on exactly two lines" in captured["prompt"]
     assert 'CANDIDATE NAME: "Test User"' in captured["prompt"]
-    assert "goal is to earn a thoughtful reply" in captured["prompt"]
-    assert "The first prose sentence after the greeting is the hook" in captured["prompt"]
-    assert "Do not open with the candidate's biography" in captured["prompt"]
-    assert "exactly three prose paragraphs after the greeting" in captured["prompt"]
-    assert "Do not split the introduction and proof into separate paragraphs" in captured["prompt"]
-    assert "In that same second paragraph" in captured["prompt"]
-    assert "Paragraph 3 must be exactly one concise, closed-ended question and nothing else" in captured["prompt"]
-    assert "Do not paste a mini-resume" in captured["prompt"]
-    assert "exactly one concise, closed-ended question" in captured["prompt"]
-    assert "Do not ask for a coffee chat, call, meeting, referral" in captured["prompt"]
-    assert "Prefer an either/or question contrasting two plausible, source-backed options" in captured["prompt"]
-    assert 'Avoid open-ended or generic questions such as "What qualities do you value?"' in captured["prompt"]
     assert "2-8 word subject" in captured["prompt"]
-    assert "includes the supplied company name" in captured["prompt"]
-    assert "REQUIRED INTRODUCTION TEMPLATE" in captured["prompt"]
     assert "MASTER RESUME (contact details removed)" in captured["prompt"]
     assert "Reduced deployment time by 40%" in captured["prompt"]
-    assert "primary source of candidate experience" in captured["prompt"]
-    assert "include its single most job-relevant metric" in captured["prompt"]
-    assert "Copy every number exactly as the source states it" in captured["prompt"]
-    assert "Do not swap in a less relevant accomplishment just because it has a number" in captured["prompt"]
-    assert r'never LaTeX such as "15\%"' in captured["prompt"]
+    assert "MASTER RESUME as the primary source of candidate experience" in captured["prompt"]
     assert "WRITING SAMPLES control voice only" in captured["prompt"]
     assert "Never use an em dash" in captured["prompt"]
-    assert "scalability, caching, fault tolerance, throughput, or latency" in captured["prompt"]
-    assert "State naturally that the candidate applied" in captured["prompt"]
-    assert "distinctive, source-backed reason" in captured["prompt"]
-    assert "consequential characteristic that would inspire a strong candidate" in captured["prompt"]
-    assert 'Prefer language such as "which drew me to apply for,"' in captured["prompt"]
-    assert 'Never use the phrase "so I applied,"' in captured["prompt"]
-    assert "developers work across mobile and web applications" in captured["prompt"]
-    assert "These are directions, not templates" in captured["prompt"]
-    assert 'Never write "the exact role,"' in captured["prompt"]
     assert 'ADDITIONAL REDRAFT FEEDBACK: "Make the openings more direct' in captured["prompt"]
     assert "writing direction only, not as a source" in captured["prompt"]
     assert 'JOB POSTING LINK: "https://jobs.example.com/backend"' in captured["prompt"]
@@ -486,12 +437,11 @@ def test_generation_prompt_enforces_voice_and_human_wording(monkeypatch):
     assert "This is mandatory, not optional" in captured["prompt"]
     assert "URLs other than the required exact JOB POSTING LINK" in captured["prompt"]
     assert "I hope this email finds you well" in captured["prompt"]
-    assert "materially different wording" in captured["prompt"]
+    assert "materially different wording" not in captured["prompt"]
     assert "Address the recipient as a colleague whose work overlaps the role" in captured["prompt"]
     assert "Never evaluate them as useful, convenient, well-placed, or the right person to ask" in captured["prompt"]
     assert "do not add a sentence that justifies contacting them by rating their usefulness" in captured["prompt"]
     assert "useful person to ask" in captured["prompt"]
-    assert "make the recipient's function relevant through the topic and wording" in captured["prompt"]
 
 
 def test_rank_people_prefers_same_job_location_within_candidate_kind():

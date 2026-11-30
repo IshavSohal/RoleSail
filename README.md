@@ -161,6 +161,8 @@ score 0 is treated as an error and preserved for retry. Only jobs above your thr
 ### Tailor
 Generates a custom resume per job: reorders experience, emphasizes relevant skills, incorporates keywords from the job description. Your `resume_facts` (companies, projects, metrics) are preserved exactly. The AI reorganizes but never fabricates.
 
+Tailoring usually selects three to four existing bullets per entry. A professional experience can include a fifth when a separate review confirms it adds distinct evidence for an important job requirement. Projects are capped at four. If the PDF needs more space, optional fifth bullets are trimmed before other bullets.
+
 ### Cover Letter
 Writes a targeted cover letter per job referencing the specific company, role, and how your experience maps to their requirements.
 
@@ -198,7 +200,7 @@ If your Google OAuth consent screen remains **External / Testing**, Google expir
 
 RoleSail records only that a Gmail draft was created. Scheduling, sending, deleting, and reply handling happen in Gmail; RoleSail does not automatically track those later changes or delete a Gmail draft when you change an application's status. Review the recipient, body, and signature in Gmail before scheduling. If draft creation is interrupted, check Gmail Drafts before using the dashboard's explicit retry recovery control, so you do not create a duplicate.
 
-Outreach generation uses the saved master resume as its primary source for candidate experience and the outreach writing samples only for voice. Before the resume is sent to the configured LLM provider, RoleSail removes configured contact details plus detected email addresses, URLs, and North American phone numbers, then limits the context to 20,000 characters.
+Outreach generation uses the saved master resume as its primary source for candidate experience and the outreach writing samples only for voice. Drafts are intentionally brief and conversational: they use one relevant experience, do not require a formal biography or metric, and end with one easy-to-answer question. Before the resume is sent to the configured LLM provider, RoleSail removes configured contact details plus detected email addresses, URLs, and North American phone numbers, then limits the context to 20,000 characters.
 
 Apollo search does not reveal email addresses. RoleSail enriches candidates in rank order, which consumes Apollo credits, and stops after ten attempts. Personal emails and phone numbers are never requested. Gmail drafts are not sent or scheduled by RoleSail; the final browser confirmation creates drafts only. Existing Apollo-scheduled batches remain active until you cancel their remaining sends in the Outreach tab. The legacy Apollo dispatcher and its Profile schedule settings are retained only for previously approved batches/API compatibility; it requires `APOLLO_EMAIL_ACCOUNT_ID` and a running dashboard.
 
