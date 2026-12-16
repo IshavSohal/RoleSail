@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import yaml
@@ -20,7 +21,8 @@ from rolesail.dashboard import jobs as dashboard_job_services
 from rolesail.dashboard import http as dashboard_http
 from rolesail.dashboard import settings as dashboard_settings
 from rolesail.dashboard import tasks as dashboard_tasks
-from rolesail.dashboard_data import load_dashboard_jobs
+from rolesail.dashboard_data import load_dashboard_jobs, load_notifications
+from rolesail.dashboard.jobs import mark_job_outreach_done
 from rolesail.dashboard_server import (
     DashboardHTTPServer,
     DashboardRequestHandler,
@@ -1017,6 +1019,17 @@ def test_dashboard_api_imports_job(tmp_path, monkeypatch) -> None:
         ).fetchone()
         assert row["applied_at"] is not None
 
+        done_request = urllib.request.Request(
+            f"{base_url}/api/jobs/done",
+            data=json.dumps({"url": result["url"]}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(done_request) as response:
+            done = json.load(response)
+            assert response.status == 200
+            assert done["applied_tab"] == "drafts_done"
+
         unapplied_request = urllib.request.Request(
             f"{base_url}/api/jobs/applied",
             data=json.dumps({"url": result["url"], "applied": False}).encode(),
@@ -1034,6 +1047,10 @@ def test_dashboard_api_imports_job(tmp_path, monkeypatch) -> None:
         ).fetchone()
         assert row["applied_at"] is None
         assert row["apply_status"] is None
+
+        with pytest.raises(urllib.error.HTTPError) as done_error:
+            urllib.request.urlopen(done_request)
+        assert done_error.value.code == 400
 
         delete_request = urllib.request.Request(
             f"{base_url}/api/jobs/delete",
@@ -1605,7 +1622,7 @@ def test_applied_tabs_use_draft_ids_and_pre_apollo_dates(tmp_path) -> None:
         "INSERT INTO jobs (url, title, company, applied_at) VALUES (?, ?, 'Example', ?)",
         [
             ("https://example.com/old", "Old application", "2026-09-11T03:26:03+00:00"),
-            ("https://example.com/pending", "Pending drafts", "2026-09-11T03:26:05+00:00"),
+            ("https://example.com/pending", "Pending drafts", datetime.now(UTC).isoformat()),
             ("https://example.com/drafted", "Created drafts", "2026-09-11T03:26:05+00:00"),
             ("https://example.com/sent", "Sent outreach", "2026-09-11T03:26:05+00:00"),
         ],
@@ -1638,9 +1655,133 @@ def test_applied_tabs_use_draft_ids_and_pre_apollo_dates(tmp_path) -> None:
         "Created drafts": "drafts_done",
         "Sent outreach": "drafts_done",
     }
-    assert applied_view("2026-09-11T03:26:03+00:00") == "drafts_done"
-    assert applied_view("2026-09-11T03:26:05+00:00") == "needs_drafts"
-    assert applied_view("2026-09-11T03:26:05+00:00", True) == "drafts_done"
+    now = datetime.fromisoformat("2026-09-12T00:00:00+00:00")
+    assert applied_view("2026-09-11T03:26:03+00:00", now=now) == "drafts_done"
+    assert applied_view("2026-09-11T03:26:05+00:00", now=now) == "needs_drafts"
+    assert applied_view("2026-09-11T03:26:05+00:00", True, now=now) == "drafts_done"
+
+
+def test_needs_drafts_expire_after_a_week_unless_drafts_await_review(tmp_path) -> None:
+    connection = init_db(tmp_path / "dashboard.db")
+    now = datetime.now(UTC)
+    recent = (now - timedelta(days=6)).isoformat()
+    stale = (now - timedelta(days=8)).isoformat()
+    connection.executemany(
+        "INSERT INTO jobs (url, title, company, applied_at) VALUES (?, ?, 'Example', ?)",
+        [
+            ("https://example.com/recent", "Recent", recent),
+            ("https://example.com/stale", "Stale", stale),
+            ("https://example.com/stale-ready", "Stale with drafts", stale),
+        ],
+    )
+    connection.execute(
+        "INSERT INTO outreach_batches (id, job_url, status, created_at, updated_at) "
+        "VALUES ('batch-1', 'https://example.com/stale-ready', 'ready_for_review', ?, ?)",
+        (stale, stale),
+    )
+    connection.execute(
+        "INSERT INTO outreach_recipients (id, batch_id, apollo_person_id, email, email_status, "
+        "subject, body_text, status, created_at, updated_at) VALUES ('recipient-1', 'batch-1', "
+        "'person-1', 'ada@example.com', 'verified', 'Hello', 'Body', 'ready', ?, ?)",
+        (stale, stale),
+    )
+    connection.commit()
+
+    by_title = {job["title"]: job for job in load_dashboard_jobs(connection)}
+    assert by_title["Recent"]["applied_tab"] == "needs_drafts"
+    assert by_title["Stale"]["applied_tab"] == "drafts_done"
+    assert by_title["Stale"]["status"] == "Expired"
+    assert by_title["Stale with drafts"]["applied_tab"] == "needs_drafts"
+    [notification] = load_notifications(connection)["items"]
+    assert notification["applied_tab"] == "needs_drafts"
+
+
+def test_mark_job_outreach_done_moves_job_until_reapplied(db) -> None:
+    imported = import_external_job("https://example.com/jobs/done", db)
+    mark_job_applied(imported["url"], db)
+
+    result = mark_job_outreach_done(imported["url"], db)
+    first_done_at = db.execute(
+        "SELECT outreach_done_at FROM jobs WHERE url = ?", (imported["url"],)
+    ).fetchone()["outreach_done_at"]
+    repeated = mark_job_outreach_done(imported["url"], db)
+
+    assert result["updated"] is True
+    assert result["applied_tab"] == repeated["applied_tab"] == "drafts_done"
+    assert db.execute(
+        "SELECT outreach_done_at FROM jobs WHERE url = ?", (imported["url"],)
+    ).fetchone()["outreach_done_at"] == first_done_at
+    [job] = load_dashboard_jobs(db)
+    assert job["applied_tab"] == "drafts_done"
+    assert job["status"] == "Marked done"
+
+    unmark_job_applied(imported["url"], db)
+    db.execute(
+        "UPDATE jobs SET outreach_done_at = '2026-01-01T00:00:00+00:00' WHERE url = ?",
+        (imported["url"],),
+    )
+    db.commit()
+    assert mark_job_applied(imported["url"], db)["applied_tab"] == "needs_drafts"
+
+
+def test_mark_job_outreach_done_requires_an_applied_job(db) -> None:
+    imported = import_external_job("https://example.com/jobs/active", db)
+    with pytest.raises(ValueError, match="applied"):
+        mark_job_outreach_done(imported["url"], db)
+    assert mark_job_outreach_done("https://example.com/jobs/missing", db)["updated"] is False
+
+
+def test_existing_jobs_table_gains_outreach_done_column(tmp_path) -> None:
+    path = tmp_path / "legacy.db"
+    legacy = sqlite3.connect(path)
+    legacy.execute("CREATE TABLE jobs (url TEXT PRIMARY KEY, title TEXT, applied_at TEXT)")
+    legacy.commit()
+    legacy.close()
+
+    migrated = init_db(path)
+
+    columns = {row[1] for row in migrated.execute("PRAGMA table_info(jobs)")}
+    assert "outreach_done_at" in columns
+
+
+def test_notifications_group_tailoring_runs_and_skip_stale_or_applied_jobs(tmp_path) -> None:
+    connection = init_db(tmp_path / "dashboard.db")
+    now = datetime.now(UTC)
+    bulk_run = (now - timedelta(hours=2)).isoformat()
+    single_run = (now - timedelta(minutes=5)).isoformat()
+    connection.executemany(
+        "INSERT INTO jobs (url, title, company, fit_score, tailored_resume_path, tailored_at, applied_at) "
+        "VALUES (?, ?, 'Example', ?, 'resume.tex', ?, ?)",
+        [
+            ("https://example.com/bulk-low", "Analyst", 6, bulk_run, None),
+            ("https://example.com/bulk-high", "Engineer", 9, bulk_run, None),
+            ("https://example.com/bulk-applied", "Designer", 10, bulk_run, now.isoformat()),
+            ("https://example.com/single", "Architect", 8, single_run, None),
+            ("https://example.com/stale", "Manager", 8, (now - timedelta(days=8)).isoformat(), None),
+        ],
+    )
+    connection.commit()
+
+    assert load_notifications(connection)["items"] == [
+        {
+            "id": f"tailored:{single_run}",
+            "kind": "tailored",
+            "job_url": "https://example.com/single",
+            "job_title": "Architect",
+            "company": "Example",
+            "count": 1,
+            "created_at": single_run,
+        },
+        {
+            "id": f"tailored:{bulk_run}",
+            "kind": "tailored",
+            "job_url": "https://example.com/bulk-high",
+            "job_title": "Engineer",
+            "company": "Example",
+            "count": 2,
+            "created_at": bulk_run,
+        },
+    ]
 
 
 def test_dashboard_cards_show_dates_and_sort_newest_within_score(

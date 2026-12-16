@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useBlocker } from 'react-router-dom'
 import { api } from '../api'
 import { PdfViewer } from '../components/PdfViewer'
 
@@ -37,20 +38,29 @@ export function ProfilePage() {
   const [profile, setProfile] = useState<Data>({})
   const [searches, setSearches] = useState<Data>({})
   const [password, setPassword] = useState('')
-  const [dirty, setDirty] = useState(false)
+  // Each tab saves separately, so saving one must not hide unsaved edits on the other.
+  const [profileDirty, setProfileDirty] = useState(false)
+  const [searchesDirty, setSearchesDirty] = useState(false)
   const [notice, setNotice] = useState('')
+  const dirty = profileDirty || searchesDirty
 
   useEffect(() => {
-    if (settings.data && !dirty) {
-      setProfile(structuredClone(settings.data.profile))
-      setSearches(structuredClone(settings.data.searches))
-    }
-  }, [dirty, settings.data])
+    if (settings.data && !profileDirty) setProfile(structuredClone(settings.data.profile))
+  }, [profileDirty, settings.data])
+  useEffect(() => {
+    if (settings.data && !searchesDirty) setSearches(structuredClone(settings.data.searches))
+  }, [searchesDirty, settings.data])
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => { if (dirty) event.preventDefault() }
     window.addEventListener('beforeunload', beforeUnload)
     return () => window.removeEventListener('beforeunload', beforeUnload)
   }, [dirty])
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname)
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    if (window.confirm('You have unsaved changes. Leave this page and discard them?')) blocker.proceed()
+    else blocker.reset()
+  }, [blocker])
 
   const saveProfile = useMutation({
     mutationFn: () => {
@@ -59,20 +69,23 @@ export function ProfilePage() {
       return api.saveProfile(payload)
     },
     onSuccess: async () => {
-      setPassword(''); setDirty(false); setNotice('Profile saved.')
+      setPassword(''); setProfileDirty(false); setNotice('Profile saved.')
       await queryClient.invalidateQueries({ queryKey: ['settings'] })
     },
   })
   const saveSearches = useMutation({
     mutationFn: () => api.saveSearches(normalizeSearchNumbers(searches)),
     onSuccess: async () => {
-      setDirty(false); setNotice('Job preferences saved.')
+      setSearchesDirty(false); setNotice('Job preferences saved.')
       await Promise.all([queryClient.invalidateQueries({ queryKey: ['settings'] }), queryClient.invalidateQueries({ queryKey: ['jobs'] })])
     },
   })
 
-  const updateProfile = (path: string, value: unknown) => { setProfile((current) => withPath(current, path, value)); setDirty(true); setNotice('') }
-  const updateSearches = (path: string, value: unknown) => { setSearches((current) => withPath(current, path, value)); setDirty(true); setNotice('') }
+  const updateProfile = (path: string, value: unknown) => { setProfile((current) => withPath(current, path, value)); setProfileDirty(true); setNotice('') }
+  const updateSearches = (path: string, value: unknown) => { setSearches((current) => withPath(current, path, value)); setSearchesDirty(true); setNotice('') }
+  const tabDirty = tab === 'profile' ? profileDirty : searchesDirty
+  const otherTabDirty = tab === 'profile' ? searchesDirty : tab === 'searches' ? profileDirty : false
+  const unsavedNotice = tabDirty ? 'Unsaved changes' : otherTabDirty ? `Unsaved changes in ${tab === 'profile' ? 'Job preferences' : 'Personal profile'}` : ''
 
   if (settings.isPending || settings.isError) return (
     <div className="profile-page">
@@ -90,10 +103,10 @@ export function ProfilePage() {
         <button className={tab === 'searches' ? 'active' : ''} onClick={() => setTab('searches')}>Job preferences</button>
         <button className={tab === 'resume' ? 'active' : ''} onClick={() => setTab('resume')}>Resume</button>
       </nav>
-      {tab === 'profile' && <ProfileForm data={profile} password={password} passwordConfigured={Boolean(settings.data?.password_configured)} update={updateProfile} setPassword={(value) => { setPassword(value); setDirty(true) }} onSubmit={() => saveProfile.mutate()} busy={saveProfile.isPending} />}
+      {tab === 'profile' && <ProfileForm data={profile} password={password} passwordConfigured={Boolean(settings.data?.password_configured)} update={updateProfile} setPassword={(value) => { setPassword(value); setProfileDirty(true) }} onSubmit={() => saveProfile.mutate()} busy={saveProfile.isPending} />}
       {tab === 'searches' && <SearchForm data={searches} update={updateSearches} onSubmit={() => saveSearches.mutate()} busy={saveSearches.isPending} />}
       {tab === 'resume' && <ResumeSettings />}
-      {tab !== 'resume' && <div className="sticky-save"><span className={`status-line ${saveProfile.isError || saveSearches.isError ? 'error' : ''}`} role="status">{saveProfile.isError ? message(saveProfile.error) : saveSearches.isError ? message(saveSearches.error) : notice || (dirty ? 'Unsaved changes' : '')}</span><button className="button primary" disabled={!dirty || saveProfile.isPending || saveSearches.isPending} onClick={() => tab === 'profile' ? saveProfile.mutate() : saveSearches.mutate()}>{saveProfile.isPending || saveSearches.isPending ? 'Saving…' : tab === 'profile' ? 'Save profile' : 'Save preferences'}</button></div>}
+      {tab !== 'resume' && <div className="sticky-save"><span className={`status-line ${saveProfile.isError || saveSearches.isError ? 'error' : ''}`} role="status">{saveProfile.isError ? message(saveProfile.error) : saveSearches.isError ? message(saveSearches.error) : notice || unsavedNotice}</span><button className="button primary" disabled={!tabDirty || saveProfile.isPending || saveSearches.isPending} onClick={() => tab === 'profile' ? saveProfile.mutate() : saveSearches.mutate()}>{saveProfile.isPending || saveSearches.isPending ? 'Saving…' : tab === 'profile' ? 'Save profile' : 'Save preferences'}</button></div>}
     </div>
   )
 }
@@ -111,8 +124,8 @@ function ProfileForm({ data, password, passwordConfigured, update, setPassword, 
       <SettingsCard title="Availability"><BoundField label="Earliest start date" path="availability.earliest_start_date" data={data} update={update} /></SettingsCard>
       <SettingsCard title="Skills and resume facts" wide><div className="field-grid">{tagFields.map(([label, path]) => <TagEditor key={path} label={label} values={asStrings(getAtPath(data, path))} onChange={(value) => update(path, value)} />)}<BoundField label="School to preserve" path="resume_facts.preserved_school" data={data} update={update} /></div></SettingsCard>
       <SettingsCard title="Voluntary EEO information"><SelectField label="Gender" path="eeo_voluntary.gender" options={['Decline to self-identify', 'Woman', 'Man', 'Non-binary', 'Other']} data={data} update={update} /><SelectField label="Race or ethnicity" path="eeo_voluntary.race_ethnicity" options={['Decline to self-identify', 'American Indian or Alaska Native', 'Asian', 'Black or African American', 'Hispanic or Latino', 'Native Hawaiian or Other Pacific Islander', 'White', 'Two or More Races']} data={data} update={update} /><SelectField label="Veteran status" path="eeo_voluntary.veteran_status" options={['Decline to self-identify', 'I am a protected veteran', 'I am not a protected veteran']} data={data} update={update} /><SelectField label="Disability status" path="eeo_voluntary.disability_status" options={['Decline to self-identify', 'Yes, I have a disability', 'No, I do not have a disability']} data={data} update={update} /></SettingsCard>
-      <SettingsCard title="Application autofill" wide><p className="muted">These details are available only to your paired local extension. Sensitive EEO fields remain off unless you explicitly enable them.</p><div className="field-grid"><BoundField label="Citizenship or nationality" path="application.citizenship" data={data} update={update} /><BoundField label="Security clearance" path="application.security_clearance" data={data} update={update} /><Check label="Willing to relocate" path="application.willing_to_relocate" data={data} update={update} /><Check label="Autofill voluntary EEO fields" path="application.autofill_eeo" data={data} update={update} /><BoundField label="Relocation notes" path="application.relocation_notes" textarea data={data} update={update} /></div><label className="field">Application writing samples (separate with a line containing ---)<textarea rows={8} value={asStrings(getAtPath(data, 'application.writing_samples')).join('\n---\n')} onChange={(event) => update('application.writing_samples', event.target.value.split(/^\s*---\s*$/m).map((value) => value.trim()).filter(Boolean))} /></label><h3>Employment history</h3><p className="muted">Put your current or most recent role first; it is used for single-employer fields.</p><EditableRows rows={employment} onChange={(rows) => update('application.employment_history', rows)} fields={[{ key: 'company', placeholder: 'Company' }, { key: 'title', placeholder: 'Title' }, { key: 'start_date', placeholder: 'Start date' }, { key: 'end_date', placeholder: 'End date' }]} add={{ company: '', title: '', start_date: '', end_date: '' }} /><h3>Education history</h3><p className="muted">Put the education entry you want used for single-school fields first.</p><EditableRows rows={education} onChange={(rows) => update('application.education_history', rows)} fields={[{ key: 'school', placeholder: 'School' }, { key: 'degree', placeholder: 'Degree' }, { key: 'discipline', placeholder: 'Field of study' }, { key: 'end_date', placeholder: 'Graduation date' }]} add={{ school: '', degree: '', discipline: '', end_date: '' }} /></SettingsCard>
-      <SettingsCard title="Employee outreach" wide><p className="muted">Messages are generated after an application and are never sent without your review.</p><BoundField label="Email signature" path="outreach.signature" textarea data={data} update={update} /><label className="field">Writing samples (separate with a line containing ---)<textarea rows={12} value={asStrings(getAtPath(data, 'outreach.writing_samples')).join('\n---\n')} onChange={(event) => update('outreach.writing_samples', event.target.value.split(/^\s*---\s*$/m).map((value) => value.trim()).filter(Boolean))} /></label><h3>Legacy Apollo delivery schedule</h3><div className="field-grid"><BoundField label="Timezone" path="outreach.schedule.timezone" data={data} update={update} /><BoundField label="Send window starts" path="outreach.schedule.send_window_start" type="time" data={data} update={update} /><BoundField label="Send window ends" path="outreach.schedule.send_window_end" type="time" data={data} update={update} />{[['First-wave recipients', 'first_wave_size', 1, 5], ['Second-wave delay (business days)', 'second_wave_delay_business_days', 1, 30], ['Minimum spacing (minutes)', 'min_spacing_minutes', 1, 1440], ['RoleSail daily limit', 'daily_limit', 1, 100]].map(([label, path, min, max]) => <BoundField key={String(path)} label={String(label)} path={`outreach.schedule.${path}`} type="number" min={Number(min)} max={Number(max)} data={data} update={update} />)}</div><Weekdays values={(getAtPath(data, 'outreach.schedule.weekdays') as number[]) ?? []} onChange={(value) => update('outreach.schedule.weekdays', value)} /></SettingsCard>
+      <SettingsCard title="Application autofill" wide><p className="muted">These details are available only to your paired local extension. Sensitive EEO fields remain off unless you explicitly enable them.</p><div className="field-grid"><BoundField label="Citizenship or nationality" path="application.citizenship" data={data} update={update} /><BoundField label="Security clearance" path="application.security_clearance" data={data} update={update} /><Check label="Willing to relocate" path="application.willing_to_relocate" data={data} update={update} /><Check label="Autofill voluntary EEO fields" path="application.autofill_eeo" data={data} update={update} /><BoundField label="Relocation notes" path="application.relocation_notes" textarea data={data} update={update} /></div><ListTextarea label="Application writing samples (separate with a line containing ---)" rows={8} separator="block" values={asStrings(getAtPath(data, 'application.writing_samples'))} onChange={(value) => update('application.writing_samples', value)} /><h3>Employment history</h3><p className="muted">Put your current or most recent role first; it is used for single-employer fields.</p><EditableRows rows={employment} onChange={(rows) => update('application.employment_history', rows)} fields={[{ key: 'company', placeholder: 'Company' }, { key: 'title', placeholder: 'Title' }, { key: 'start_date', placeholder: 'Start date' }, { key: 'end_date', placeholder: 'End date' }]} add={{ company: '', title: '', start_date: '', end_date: '' }} /><h3>Education history</h3><p className="muted">Put the education entry you want used for single-school fields first.</p><EditableRows rows={education} onChange={(rows) => update('application.education_history', rows)} fields={[{ key: 'school', placeholder: 'School' }, { key: 'degree', placeholder: 'Degree' }, { key: 'discipline', placeholder: 'Field of study' }, { key: 'end_date', placeholder: 'Graduation date' }]} add={{ school: '', degree: '', discipline: '', end_date: '' }} /></SettingsCard>
+      <SettingsCard title="Employee outreach" wide><p className="muted">Messages are generated after an application and are never sent without your review.</p><BoundField label="Email signature" path="outreach.signature" textarea data={data} update={update} /><ListTextarea label="Email samples: short cold emails you wrote yourself, used for draft length and tone (optional, up to 5; separate with a line containing ---)" rows={8} separator="block" values={asStrings(getAtPath(data, 'outreach.email_samples'))} onChange={(value) => update('outreach.email_samples', value)} /><ListTextarea label="Writing samples, used for vocabulary (separate with a line containing ---)" rows={12} separator="block" values={asStrings(getAtPath(data, 'outreach.writing_samples'))} onChange={(value) => update('outreach.writing_samples', value)} /><h3>Legacy Apollo delivery schedule</h3><div className="field-grid"><BoundField label="Timezone" path="outreach.schedule.timezone" data={data} update={update} /><BoundField label="Send window starts" path="outreach.schedule.send_window_start" type="time" data={data} update={update} /><BoundField label="Send window ends" path="outreach.schedule.send_window_end" type="time" data={data} update={update} />{[['First-wave recipients', 'first_wave_size', 1, 5], ['Second-wave delay (business days)', 'second_wave_delay_business_days', 1, 30], ['Minimum spacing (minutes)', 'min_spacing_minutes', 1, 1440], ['RoleSail daily limit', 'daily_limit', 1, 100]].map(([label, path, min, max]) => <BoundField key={String(path)} label={String(label)} path={`outreach.schedule.${path}`} type="number" min={Number(min)} max={Number(max)} data={data} update={update} />)}</div><Weekdays values={(getAtPath(data, 'outreach.schedule.weekdays') as number[]) ?? []} onChange={(value) => update('outreach.schedule.weekdays', value)} /></SettingsCard>
       <button hidden type="submit" disabled={busy}>Save</button>
     </form>
   )
@@ -134,7 +147,7 @@ function SearchForm({ data, update, onSubmit, busy }: { data: Data; update: (pat
       <SettingsCard title="Location and title filters">{searchTags.map(([label, path]) => <TagEditor key={path} label={label} values={asStrings(getAtPath(data, path))} onChange={(value) => update(path, value)} />)}</SettingsCard>
       <SettingsCard title="Search queries" wide><EditableRows rows={queries} onChange={(rows) => update('queries', rows)} fields={[{ key: 'query', placeholder: 'Job title' }, { key: 'tier', kind: 'select', options: ['1', '2', '3'] }]} add={{ query: '', tier: 1 }} /></SettingsCard>
       <SettingsCard title="Search locations" wide><EditableRows rows={locations} onChange={(rows) => update('locations', rows)} fields={[{ key: 'location', placeholder: 'City, region, or country' }, { key: 'remote', kind: 'checkbox', label: 'Remote' }]} add={{ location: '', remote: false }} /></SettingsCard>
-      <SettingsCard title="Job boards"><label className="field">Boards<textarea rows={7} value={asStrings(getAtPath(data, 'boards')).join('\n')} onChange={(event) => update('boards', event.target.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean))} /><small>One item per line; blank enables direct-employer discovery only.</small></label><BoundField label="Country code or name" path="country" data={data} update={update} /></SettingsCard>
+      <SettingsCard title="Job boards"><ListTextarea label="Boards" rows={7} separator="line" values={asStrings(getAtPath(data, 'boards'))} onChange={(value) => update('boards', value)} hint="One item per line; blank enables direct-employer discovery only." /><BoundField label="Country code or name" path="country" data={data} update={update} /></SettingsCard>
       <button hidden type="submit" disabled={busy}>Save</button>
     </form>
   )
@@ -182,6 +195,16 @@ function BoundField({ label, path, data, update, type = 'text', textarea = false
 
 function SelectField({ label, path, options, data, update }: { label: string; path: string; options: string[]; data: Data; update: (path: string, value: unknown) => void }) { return <label className="field">{label}<select value={String(getAtPath(data, path) ?? '')} onChange={(event) => update(path, event.target.value)}>{options.map((option) => <option key={option} value={option}>{option || 'Not specified'}</option>)}</select></label> }
 function Check({ label, path, data, update }: { label: string; path: string; data: Data; update: (path: string, value: unknown) => void }) { return <label className="check"><input type="checkbox" checked={asBoolean(getAtPath(data, path))} onChange={(event) => update(path, event.target.checked)} /> {label}</label> }
+
+const listSeparators = { line: { join: '\n', split: /\r?\n/ }, block: { join: '\n---\n', split: /^\s*---\s*$/m } }
+function parseList(text: string, separator: keyof typeof listSeparators): string[] { return text.split(listSeparators[separator].split).map((value) => value.trim()).filter(Boolean) }
+function ListTextarea({ label, values, separator, rows, onChange, hint }: { label: string; values: string[]; separator: keyof typeof listSeparators; rows: number; onChange: (values: string[]) => void; hint?: string }) {
+  // Keep the raw text locally: re-deriving it from the trimmed list would drop a newline the moment it is typed.
+  const saved = values.join(listSeparators[separator].join)
+  const [text, setText] = useState(saved)
+  if (parseList(text, separator).join('\0') !== parseList(saved, separator).join('\0')) setText(saved)
+  return <label className="field">{label}<textarea rows={rows} value={text} onChange={(event) => { setText(event.target.value); onChange(parseList(event.target.value, separator)) }} />{hint && <small>{hint}</small>}</label>
+}
 
 function TagEditor({ label, values, onChange }: { label: string; values: string[]; onChange: (values: string[]) => void }) {
   const [input, setInput] = useState('')

@@ -28,7 +28,7 @@ from rolesail.apply.extension import (
     record_fill_result,
     save_answer,
 )
-from rolesail.dashboard_data import load_dashboard_jobs
+from rolesail.dashboard_data import load_dashboard_jobs, load_notifications
 from rolesail.database import get_connection
 
 log = logging.getLogger(__name__)
@@ -65,6 +65,7 @@ from rolesail.dashboard.jobs import (
     load_dashboard_company_logo,
     load_tailored_artifact,
     mark_job_applied,
+    mark_job_outreach_done,
     unmark_job_applied,
 )
 from rolesail.dashboard.settings import (
@@ -77,6 +78,7 @@ from rolesail.dashboard.settings import (
 from rolesail.dashboard.tasks import (
     TailoringQueueFullError,
     cancel_tailoring,
+    run_gmail_followup_sync,
     run_outreach_dispatcher,
     start_dashboard_pipeline,
     start_discovery,
@@ -136,6 +138,13 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self.outreach_dispatcher_stop = threading.Event()
         self.outreach_dispatcher_wake = threading.Event()
         self.outreach_dispatcher_thread: threading.Thread | None = None
+        self.gmail_followup_thread = threading.Thread(
+            target=run_gmail_followup_sync,
+            args=(self.outreach_dispatcher_stop,),
+            name="rolesail-gmail-followups",
+            daemon=True,
+        )
+        self.gmail_followup_thread.start()
         if os.environ.get("OUTREACH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
             from rolesail.outreach.service import prepare_batch
             rows = get_connection().execute(
@@ -160,6 +169,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self.outreach_dispatcher_wake.set()
         if self.outreach_dispatcher_thread:
             self.outreach_dispatcher_thread.join(timeout=2)
+        self.gmail_followup_thread.join(timeout=2)
         self.enrichment_pool.shutdown(wait=False, cancel_futures=True)
         self.discovery_pool.shutdown(wait=False, cancel_futures=True)
         with self.tailoring_lock:
@@ -338,10 +348,21 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
             return
 
+        if parsed.path == "/api/notifications":
+            try:
+                self._validate_local_host()
+                self._send_json(200, load_notifications(get_connection()))
+            except PermissionError as exc:
+                self._send_json(403, {"error": str(exc)})
+            except sqlite3.Error:
+                log.exception("Could not load notifications")
+                self._send_json(500, {"error": "Could not load notifications"})
+            return
+
         if parsed.path == "/api/outreach":
             try:
                 self._validate_local_host()
-                from rolesail.outreach.gmail import connected_account
+                from rolesail.outreach.gmail import connected_account, followup_account
                 from rolesail.outreach.service import get_batch, refresh_delivery_statuses
                 query = parse_qs(parsed.query)
                 identifier = query.get("batch_id", query.get("job_url", [""]))[0]
@@ -351,7 +372,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     return
                 if batch["status"] == "sending":
                     batch = refresh_delivery_statuses(identifier)
-                self._send_json(200, {"batch": batch, "gmail_account": connected_account()})
+                self._send_json(200, {
+                    "batch": batch, "gmail_account": connected_account(), "gmail_followup_account": followup_account(),
+                })
             except PermissionError as exc:
                 self._send_json(403, {"error": str(exc)})
             except (ValueError, RuntimeError) as exc:
@@ -481,7 +504,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
 
         # BrowserRouter routes are handled by the SPA. API typos must remain
         # JSON 404s rather than receiving HTML.
-        if not parsed.path.startswith("/api/") and parsed.path in {"/profile"}:
+        if parsed.path == "/profile":
             self._send_spa_shell()
             return
 
@@ -492,6 +515,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if path not in {
             "/api/jobs",
             "/api/jobs/applied",
+            "/api/jobs/done",
             "/api/jobs/delete",
             "/api/jobs/tailored/clear",
             "/api/discovery",
@@ -503,6 +527,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             "/api/outreach/preview",
             "/api/outreach/approve",
             "/api/outreach/gmail-drafts",
+            "/api/outreach/follow-up",
             "/api/outreach/reset-gmail-draft",
             "/api/outreach/redraft",
             "/api/outreach/retry",
@@ -569,6 +594,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     if applied
                     else unmark_job_applied(payload.get("url", ""))
                 )
+            elif path == "/api/jobs/done":
+                result = mark_job_outreach_done(payload.get("url", ""))
             elif path == "/api/jobs/delete":
                 result = delete_job(payload.get("url", ""))
             elif path == "/api/jobs/tailored/clear":
@@ -625,6 +652,18 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         payload.get("recipients", []),
                         confirmed_account=payload.get("confirmed_account", ""),
                     )
+                elif path == "/api/outreach/follow-up":
+                    from rolesail.outreach.followups import review_followup
+
+                    review_followup(
+                        payload.get("recipient_id", ""),
+                        payload.get("action", ""),
+                        body_text=payload.get("body_text", ""),
+                        confirmed_account=payload.get("confirmed_account", ""),
+                        confirmed=payload.get("confirmed") is True,
+                        conn=get_connection(),
+                    )
+                    result = {"updated": True}
                 elif path == "/api/outreach/reset-gmail-draft":
                     result = reset_uncertain_gmail_draft(
                         payload.get("recipient_id", ""),
@@ -685,7 +724,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/outreach/"):
-            if path == "/api/outreach/preview":
+            if path in {"/api/outreach/preview", "/api/outreach/follow-up"}:
                 self._send_json(200, result)
             else:
                 self._send_json(202 if path == "/api/outreach/prepare" else 200, {"batch": result})
@@ -695,7 +734,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, result)
             return
 
-        if path == "/api/jobs/applied":
+        if path in {"/api/jobs/applied", "/api/jobs/done"}:
             if result["updated"]:
                 self._send_json(200, result)
             else:

@@ -94,6 +94,9 @@
       "Hi Taylor,\n\nAdd a second representative email or networking message here.\n\nThanks,\nYour Name",
       "Hi Jordan,\n\nAdd a third representative sample here.\n\nBest,\nYour Name"
     ],
+    "email_samples": [
+      "Hi Alex,\n\nA short cold email you actually wrote, about the length you want outreach drafts to be.\n\nThanks,\nYour Name"
+    ],
     "schedule": {
       "timezone": "America/Toronto",
       "weekdays": [0, 1, 2, 3, 4],

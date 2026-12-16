@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import { api } from './api'
 import { JobsPage } from './jobs/JobsPage'
+import { NotificationBell, NotificationToasts } from './notifications/NotificationCenter'
+import { useNotificationFeed } from './notifications/useNotificationFeed'
 import { ProfilePage } from './profile/ProfilePage'
 
 export function App() {
@@ -13,6 +15,7 @@ export function App() {
   })
   const [usageOpen, setUsageOpen] = useState(false)
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.usage, staleTime: 15_000 })
+  const notifications = useNotificationFeed()
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -35,12 +38,14 @@ export function App() {
         </button>
       </aside>
       <div className="app-main">
+        <header className="app-topbar"><NotificationBell feed={notifications} /></header>
         <Routes>
           <Route path="/" element={<JobsPage />} />
           <Route path="/profile" element={<ProfilePage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </div>
+      <NotificationToasts feed={notifications} />
       {usageOpen && <UsageDialog onClose={() => setUsageOpen(false)} />}
     </div>
   )

@@ -1,7 +1,9 @@
 import type {
   DashboardSettings,
   DiscoveryStatus,
+  FollowupAction,
   JobsResponse,
+  NotificationsResponse,
   OutreachResponse,
   PipelineStatus,
   PricingSettings,
@@ -9,6 +11,8 @@ import type {
   TailoringStatus,
   UsageSummary,
 } from './types'
+
+export const notificationsKey = ['notifications'] as const
 
 export class ApiRequestError extends Error {
   status: number
@@ -48,6 +52,7 @@ export const api = {
   importJob: (url: string) => request<Record<string, unknown>>('/api/jobs', json('POST', { url })),
   importStatus: (url: string) => request<Record<string, unknown>>(`/api/jobs/status?url=${encodeURIComponent(url)}`),
   markApplied: (url: string, applied: boolean) => request<Record<string, unknown>>('/api/jobs/applied', json('POST', { url, applied })),
+  markDone: (url: string) => request<Record<string, unknown>>('/api/jobs/done', json('POST', { url })),
   deleteJob: (url: string) => request<Record<string, unknown>>('/api/jobs/delete', json('POST', { url })),
   clearTailored: (url: string) => request<Record<string, unknown>>('/api/jobs/tailored/clear', json('POST', { url })),
   startDiscovery: () => request<DiscoveryStatus>('/api/discovery', json('POST', { workers: 3 })),
@@ -66,6 +71,10 @@ export const api = {
   saveResume: (filename: string, content: string, removeComments: boolean) => request<ResumePayload>('/api/resume', json('PUT', { filename, content, remove_comments: removeComments })),
   outreach: (jobUrl: string) => request<OutreachResponse>(`/api/outreach?job_url=${encodeURIComponent(jobUrl)}`),
   outreachAction: (action: string, body: unknown) => request<OutreachResponse | { batch: OutreachResponse['batch'] }>(`/api/outreach/${action}`, json('POST', body)),
+  notifications: () => request<NotificationsResponse>('/api/notifications'),
+  reviewFollowup: (body: {
+    recipient_id: string, action: FollowupAction, body_text?: string, confirmed_account?: string, confirmed?: boolean,
+  }) => request<{ updated: boolean }>('/api/outreach/follow-up', json('POST', body)),
   usage: () => request<UsageSummary>('/api/usage/summary'),
   pricing: () => request<PricingSettings>('/api/settings/pricing'),
   savePricing: (overrides: Record<string, unknown>) => request<PricingSettings>('/api/settings/pricing', json('PUT', { overrides })),

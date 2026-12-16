@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlparse, urlunparse
 import yaml
 
 from rolesail import config
-from rolesail.dashboard_data import applied_view
+from rolesail.dashboard_data import job_applied_view
 from rolesail.database import get_connection
 
 log = logging.getLogger(__name__)
@@ -330,21 +330,51 @@ def mark_job_applied(raw_url: str, conn: sqlite3.Connection | None = None) -> di
     # Marking an application must not spend Apollo credits. Outreach batches are
     # created only by the explicit prepare action in the applied job's Outreach tab.
     outreach = get_batch(url, conn)
-    has_email_draft = conn.execute(
-        "SELECT 1 FROM outreach_recipients r "
-        "JOIN outreach_batches b ON b.id = r.batch_id "
-        "WHERE b.job_url = ? AND "
-        "(r.gmail_draft_id IS NOT NULL OR r.apollo_message_id IS NOT NULL) LIMIT 1",
-        (url,),
-    ).fetchone() is not None
     return {
         "updated": True,
         "url": url,
         "title": row["title"],
         "status": "applied",
         "applied_at": applied_at,
-        "applied_tab": applied_view(applied_at, has_email_draft),
+        "applied_tab": job_applied_view(url, conn),
         "outreach": outreach,
+    }
+
+
+def mark_job_outreach_done(raw_url: str, conn: sqlite3.Connection | None = None) -> dict:
+    """Move an applied job from "Needs drafts" to "Done" without preparing outreach.
+
+    Jobs already in "Done" are left unchanged. Re-applying after unmarking
+    returns the job to "Needs drafts" because the move predates the application.
+    """
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise ValueError("Job URL is required")
+    url = raw_url.strip()
+    if len(url) > MAX_URL_LENGTH:
+        raise ValueError("URL is too long")
+
+    conn = conn or get_connection()
+    row = conn.execute(
+        "SELECT title, applied_at, outreach_done_at FROM jobs WHERE url = ?",
+        (url,),
+    ).fetchone()
+    if not row:
+        return {"updated": False, "url": url, "status": "missing"}
+    if not row["applied_at"]:
+        raise ValueError("Only applied jobs can be moved to Done")
+
+    if job_applied_view(url, conn) != "drafts_done":
+        conn.execute(
+            "UPDATE jobs SET outreach_done_at = ? WHERE url = ?",
+            (datetime.now(timezone.utc).isoformat(), url),
+        )
+        conn.commit()
+    return {
+        "updated": True,
+        "url": url,
+        "title": row["title"],
+        "status": "done",
+        "applied_tab": job_applied_view(url, conn),
     }
 
 

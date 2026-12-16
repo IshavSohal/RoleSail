@@ -69,6 +69,35 @@ describe('JobsPage', () => {
     expect(within(screen.getByRole('button', { name: /Waiting Role/ })).queryByText('Drafts ready')).not.toBeInTheDocument()
   })
 
+  it('moves a needs-drafts job to Done', async () => {
+    const waiting = {
+      ...baseJob,
+      applied: true,
+      applied_at: '2026-10-01T12:00:00+00:00',
+      applied_tab: 'needs_drafts' as const,
+      status: 'Needs drafts',
+    }
+    let jobs: Job[] = [waiting]
+    const requests: unknown[] = []
+    renderPage(jobs)
+    server.use(
+      http.get('/api/jobs', () => HttpResponse.json({ jobs })),
+      http.get('/api/notifications', () => HttpResponse.json({ items: [] })),
+      http.post('/api/jobs/done', async ({ request }) => {
+        requests.push(await request.json())
+        jobs = [{ ...waiting, applied_tab: 'drafts_done', status: 'Marked done' }]
+        return HttpResponse.json({ updated: true, applied_tab: 'drafts_done' })
+      }),
+    )
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Needs drafts (1)' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Move to Done' }))
+
+    expect(await screen.findByRole('button', { name: 'Done (1)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Needs drafts (0)' })).toBeInTheDocument()
+    expect(requests).toEqual([{ url: waiting.url }])
+  })
+
   it('searches the current bucket and reports empty results', async () => {
     renderPage([baseJob])
     const search = await screen.findByRole('searchbox', { name: 'Search jobs' })

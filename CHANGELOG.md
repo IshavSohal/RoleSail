@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional, review-gated Apollo employee outreach after confirmed applications, including
   official-site research, verified work-email enrichment, personalized drafts, suppression,
   retries, delivery tracking, and connected-mailbox validation.
+- Dashboard notification bell and bottom-right pop-ups for outreach drafts and follow-ups
+  ready for review (one entry per job) and for completed resume tailoring (one entry per run),
+  backed by `GET /api/notifications`.
 - Microsoft discovery through its public Eightfold/PCSX careers endpoint.
 - Ashby and Lever public job-board discovery, including full descriptions, application URLs,
   posting dates, locations, and available compensation.
@@ -30,9 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Retained academic awards now remain within the Education section of tailored resumes
   instead of being promoted to a standalone Awards section.
-- Outreach drafts cite the chosen accomplishment's most relevant resume metric when one is
-  stated, and drafts whose proof uses numbers absent from the resume or supplied sources are
-  sent back for repair or marked as needing edits.
+- Outreach prioritizes relevant team and functional contacts and can prepare fewer than five
+  drafts. Shorter drafts connect any accomplishment to the reason for applying, and a separate
+  review checks that each closing question fits the recipient.
 - The Python dashboard server now serves fingerprinted, cacheable SPA assets while retaining
   the existing CLI, local-only protections, database, and mutation APIs.
 

@@ -1,4 +1,7 @@
+import json
+
 import httpx
+import pytest
 
 from rolesail import llm
 
@@ -112,6 +115,65 @@ def test_client_applies_429_cooldown_to_shared_limiter(monkeypatch) -> None:
     assert result == "ok"
     assert limiter.acquires == 2
     assert limiter.cooldowns == [2.0]
+
+
+def test_openai_gpt_6_luna_uses_default_temperature(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["model"] == "gpt-6-luna"
+        assert "temperature" not in payload
+        return httpx.Response(200, json={"choices": [{"message": {"content": "SCORE: 8"}}]})
+
+    client = llm.LLMClient("https://api.openai.com/v1", "gpt-6-luna", "test-key")
+    client._client.close()
+    client._client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(llm, "_record_usage_safely", lambda **_kwargs: None)
+
+    try:
+        result = client.chat([{"role": "user", "content": "score this"}], temperature=0.2)
+    finally:
+        client.close()
+
+    assert result == "SCORE: 8"
+
+
+def test_empty_reply_at_the_output_limit_raises_a_clear_error_and_records_usage(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, request=request, json={
+            "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 900, "completion_tokens": 3500},
+        })
+
+    recorded: list[dict] = []
+    client = llm.LLMClient("https://api.openai.com/v1", "gpt-6-luna", "test-key")
+    client._client.close()
+    client._client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(llm, "_record_usage_safely", lambda **kwargs: recorded.append(kwargs["tokens"]))
+
+    try:
+        with pytest.raises(llm.LLMOutputLimitError, match="3,500-token output limit"):
+            client.chat([{"role": "user", "content": "write"}], max_tokens=3500)
+    finally:
+        client.close()
+
+    assert recorded[0]["output"] == 3500
+
+
+def test_partial_reply_at_the_output_limit_is_still_returned(monkeypatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, request=request, json={
+            "choices": [{"message": {"content": "partial"}, "finish_reason": "length"}],
+        })
+
+    client = llm.LLMClient("http://local.test/v1", "test-model", "")
+    client._client.close()
+    client._client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(llm, "_record_usage_safely", lambda **_kwargs: None)
+
+    try:
+        assert client.chat([{"role": "user", "content": "write"}], max_tokens=10) == "partial"
+    finally:
+        client.close()
 
 
 def test_successful_completion_survives_usage_database_failure(monkeypatch) -> None:

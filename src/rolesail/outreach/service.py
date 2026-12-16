@@ -157,6 +157,8 @@ def enqueue_for_job(
 
 
 def cancel_for_job(job_url: str, conn: sqlite3.Connection | None = None) -> None:
+    from rolesail.outreach.followups import stop_for_job
+
     conn = conn or get_connection()
     now = _now()
     batch_ids = [row[0] for row in conn.execute(
@@ -168,6 +170,7 @@ def cancel_for_job(job_url: str, conn: sqlite3.Connection | None = None) -> None
         "AND status IN ('ready', 'needs_edit', 'scheduled', 'failed')",
         ("The job is no longer marked as applied", now, job_url),
     )
+    stop_for_job(job_url, conn)
     for batch_id in batch_ids:
         _update_batch_after_send(batch_id, conn)
     conn.commit()
@@ -201,7 +204,6 @@ from rolesail.outreach.composition import (
     _message_errors,
     _message_words,
     _normalized_location,
-    _normalized_message,
     _outreach_job_link,
     _parse_message_output,
     _require_safe_reviewed_messages,
@@ -306,12 +308,8 @@ def prepare_batch(
             person_id = str(person.get("id") or person.get("person_id") or "")
             if person_id and person_id not in people_by_id:
                 people_by_id[person_id] = person
-        ranked = rank_people(
-            list(people_by_id.values()),
-            job.get("title") or "",
-            job.get("full_description") or "",
-            job.get("location"),
-        )
+        role_context = (job.get("title") or "", job.get("full_description") or "", job.get("location"))
+        ranked = rank_people(list(people_by_id.values()), *role_context)
         eligible: list[dict] = []
         attempted = 0
         for candidate in ranked:
@@ -327,16 +325,22 @@ def prepare_batch(
                 continue
             if _is_suppressed(candidate["person_id"], email, conn) or _already_contacted(email, domain, conn):
                 continue
+            title = person.get("title") or candidate.get("title")
+            if title != candidate.get("title"):
+                matches = rank_people([{**candidate, "title": title}], *role_context)
+                if not matches:
+                    continue
+                candidate = matches[0]
             eligible.append({
                 **candidate,
                 "first_name": person.get("first_name") or candidate.get("first_name"),
                 "last_name": person.get("last_name") or candidate.get("last_name"),
                 "name": person.get("name") or candidate.get("name"),
-                "title": person.get("title") or candidate.get("title"),
                 "linkedin_url": person.get("linkedin_url") or candidate.get("linkedin_url"),
                 "email": email,
                 "email_status": email_status,
             })
+        eligible.sort(key=lambda item: -item["relevance_score"])
         messages = (
             _generate_messages(
                 job,

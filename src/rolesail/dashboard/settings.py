@@ -370,6 +370,12 @@ def _validate_profile(profile: object) -> dict:
             raise ValueError("Profile field 'outreach.writing_samples' must contain only text")
         if len(samples) > 10 or any(len(item) > 5000 for item in samples):
             raise ValueError("Provide no more than 10 writing samples of at most 5,000 characters each")
+    if "email_samples" in outreach:
+        samples = outreach["email_samples"]
+        if not isinstance(samples, list) or not all(isinstance(item, str) for item in samples):
+            raise ValueError("Profile field 'outreach.email_samples' must contain only text")
+        if len(samples) > 5 or any(len(item) > 2000 for item in samples):
+            raise ValueError("Provide no more than 5 email samples of at most 2,000 characters each")
     if "signature" in outreach and not isinstance(outreach["signature"], str):
         raise ValueError("Profile field 'outreach.signature' must be text")
     schedule = outreach.get("schedule", {})

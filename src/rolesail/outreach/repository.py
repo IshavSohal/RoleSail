@@ -30,14 +30,54 @@ def get_batch(identifier: str, conn: sqlite3.Connection | None = None) -> dict |
         "ORDER BY relevance_score DESC, created_at",
         (batch["id"],),
     ).fetchall()
+    followups = {
+        row["recipient_id"]: dict(row)
+        for row in conn.execute(
+            "SELECT f.recipient_id, f.gmail_account_email, f.status, f.thread_id, f.original_sent_at, "
+            "f.due_at, f.ready_at, f.body_text, f.exported_at, f.sent_at, f.replied_at, f.checked_at, f.error "
+            "FROM outreach_followups f JOIN outreach_recipients r ON r.id = f.recipient_id "
+            "WHERE r.batch_id = ?",
+            (batch["id"],),
+        )
+    }
     batch["recipients"] = []
     for recipient in recipients:
         item = dict(recipient)
         item["source_facts"] = _loads(item.pop("source_facts_json", None), [])
+        item["followup"] = followups.get(item["id"])
         if item.get("body_text"):
             item["body_text"] = _flowing_email_body(item["body_text"])
         batch["recipients"].append(item)
     return batch
+
+
+def outreach_review_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Return locally prepared messages that still need recipient review."""
+    return conn.execute("""
+        SELECT * FROM (
+            SELECT j.url AS job_url, j.title, j.company, j.applied_at, j.outreach_done_at,
+                   r.id AS recipient_id,
+                   r.first_name, r.last_name, r.email,
+                   EXISTS (SELECT 1 FROM outreach_recipients other WHERE other.batch_id = b.id
+                           AND (other.gmail_draft_id IS NOT NULL OR other.apollo_message_id IS NOT NULL)) AS has_draft,
+                   CASE WHEN b.status IN ('ready_for_review', 'failed', 'partial_failed')
+                        AND r.status IN ('ready', 'needs_edit', 'failed')
+                        AND r.gmail_draft_id IS NULL AND r.apollo_message_id IS NULL
+                        AND r.email_status = 'verified' AND r.subject <> '' AND r.body_text <> ''
+                        THEN r.updated_at END AS initial_ready_at,
+                   r.status = 'needs_edit' AS needs_edit,
+                   CASE WHEN f.status = 'ready' THEN f.ready_at END AS followup_ready_at
+              FROM outreach_batches b
+              JOIN jobs j ON j.url = b.job_url
+              JOIN outreach_recipients r ON r.batch_id = b.id
+              LEFT JOIN outreach_followups f ON f.recipient_id = r.id
+             WHERE j.applied_at <> '' AND COALESCE(j.discovery_status, 'accepted') = 'accepted'
+               AND r.email <> '' AND NOT EXISTS (
+                   SELECT 1 FROM outreach_suppressions s
+                   WHERE s.key IN ('person:' || r.apollo_person_id, 'email:' || lower(r.email))
+               )
+        ) WHERE initial_ready_at IS NOT NULL OR followup_ready_at IS NOT NULL
+    """).fetchall()
 
 
 def _loads(value: str | None, default):

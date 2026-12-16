@@ -63,7 +63,11 @@ function JobRow({ job, selected, onClick }: { job: Job; selected: boolean; onCli
     <button className={`job-row ${selected ? 'selected' : ''}`} onClick={onClick} aria-current={selected ? 'true' : undefined}>
       <span className="company-avatar">{!logoFailed && <img src={logoUrl(job.url)} alt="" loading="lazy" onError={() => setLogoFailed(true)} />}{logoFailed && initials}</span>
       <span className="job-row-copy">
-        <span className="job-row-title"><strong>{job.title}</strong>{hasReadyDrafts(job) && <span className="job-pill">Drafts ready</span>}</span>
+        <span className="job-row-title">
+          <strong>{job.title}</strong>
+          {hasReadyDrafts(job) && <span className="job-pill">Drafts ready</span>}
+          {Boolean(job.outreach_summary?.followups_ready) && <span className="job-pill">{job.outreach_summary?.followups_ready} follow-up{job.outreach_summary?.followups_ready === 1 ? '' : 's'} ready</span>}
+        </span>
         <small>{job.company}</small>
         <small>{job.posted_label}</small>
       </span>

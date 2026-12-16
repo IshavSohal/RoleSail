@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiRequestError, api } from '../api'
+import { ApiRequestError, api, notificationsKey } from '../api'
 import type { Job, OutreachRecipient } from '../types'
+import { FollowupCard } from './FollowupCard'
 
 type Draft = OutreachRecipient & { selected: boolean }
 
-export function OutreachPanel({ job }: { job: Job }) {
+export function OutreachPanel({ job, recipientTarget, review }: {
+  job: Job
+  recipientTarget?: string | null
+  review?: string | null
+}) {
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['outreach', job.url],
@@ -15,25 +20,43 @@ export function OutreachPanel({ job }: { job: Job }) {
       const status = state.data?.batch.status
       return status && ['queued', 'preparing', 'sending', 'scheduled', 'partial_failed'].includes(status)
         ? (['scheduled', 'partial_failed'].includes(status) ? 30_000 : 2_500)
-        : false
+        : state.data?.batch.recipients.some((recipient) => recipient.followup || recipient.gmail_draft_id) ? 30_000 : false
     },
   })
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [notice, setNotice] = useState('')
   const [redraftOpen, setRedraftOpen] = useState(false)
   const [redraftFeedback, setRedraftFeedback] = useState('')
+  const previousRecipients = useRef<OutreachRecipient[]>([])
+  const targetRef = useRef<HTMLDivElement>(null)
+  const incoming = query.data?.batch.recipients
+  const hasTarget = drafts.some((recipient) => recipient.id === recipientTarget)
 
   useEffect(() => {
-    setDrafts((query.data?.batch.recipients ?? []).map((recipient) => ({
-      ...recipient,
-      selected: recipient.status === 'ready' || recipient.status === 'failed',
-    })))
-  }, [query.data])
+    const previous = previousRecipients.current
+    previousRecipients.current = incoming ?? []
+    setDrafts((current) => (incoming ?? []).map((recipient) => {
+      const saved = previous.find((item) => item.id === recipient.id)
+      const edited = current.find((item) => item.id === recipient.id)
+      return saved && edited && saved.status === recipient.status &&
+        saved.subject === recipient.subject && saved.body_text === recipient.body_text
+        ? { ...recipient, subject: edited.subject, body_text: edited.body_text, selected: edited.selected }
+        : { ...recipient, selected: recipient.status === 'ready' || recipient.status === 'failed' }
+    }))
+  }, [incoming])
+
+  useEffect(() => {
+    if (hasTarget) {
+      targetRef.current?.scrollIntoView?.({ block: 'nearest' })
+      targetRef.current?.focus({ preventScroll: true })
+    }
+  }, [hasTarget, recipientTarget, review])
 
   const refresh = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['outreach', job.url] }),
       queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+      queryClient.invalidateQueries({ queryKey: notificationsKey }),
     ])
   }
 
@@ -70,7 +93,7 @@ export function OutreachPanel({ job }: { job: Job }) {
   }
   if (query.isError || !query.data) return <div className="callout error">{errorMessage(query.error, 'Could not load outreach.')}</div>
 
-  const { batch, gmail_account: gmailAccount } = query.data
+  const { batch, gmail_account: gmailAccount, gmail_followup_account: followupAccount } = query.data
   const editable = ['ready_for_review', 'failed', 'partial_failed'].includes(batch.status)
   const editableRecipients = drafts.some((recipient) => ['ready', 'needs_edit', 'failed'].includes(recipient.status))
   const selected = drafts.filter((recipient) => recipient.selected).map((recipient) => ({
@@ -119,22 +142,29 @@ export function OutreachPanel({ job }: { job: Job }) {
       {batch.error && <div className="callout error">{batch.error}</div>}
       {batch.status === 'drafting' && <div className="callout warning">Gmail draft creation was interrupted or uncertain. Check Gmail Drafts before retrying.</div>}
       {drafts.some((recipient) => recipient.status === 'scheduled') && <div className="callout warning">Selected emails are scheduled for direct delivery through Apollo.</div>}
+      {gmailAccount && !followupAccount && drafts.some((recipient) => recipient.gmail_draft_id) &&
+        <p className="muted">Enable Gmail follow-ups with <code>rolesail gmail-connect --credentials PATH --follow-ups</code>.</p>}
       <div className="recipient-list">
         {drafts.map((recipient) => (
-          <RecipientCard
-            key={recipient.id}
-            recipient={recipient}
-            editable={editable}
-            busy={action.isPending}
-            onChange={(next) => setDrafts((current) => current.map((item) => item.id === next.id ? next : item))}
-            onReset={() => {
-              if (window.confirm('Confirm only after checking Gmail and finding no matching draft. Continue?')) {
-                action.mutate({ name: 'reset-gmail-draft', body: { recipient_id: recipient.id, confirmed_no_draft: true } })
-              }
-            }}
-            onSuppress={() => action.mutate({ name: 'suppress', body: { recipient_id: recipient.id, reason: 'user' } })}
-            onRestore={() => action.mutate({ name: 'restore-suppressed', body: { recipient_id: recipient.id } })}
-          />
+          <div key={recipient.id} ref={recipient.id === recipientTarget ? targetRef : undefined}
+            tabIndex={recipient.id === recipientTarget ? -1 : undefined} className="recipient-review-target">
+            <RecipientCard
+              recipient={recipient}
+              editable={editable}
+              busy={action.isPending}
+              followupAccount={followupAccount}
+              reviewFollowup={review === 'follow-up' && recipient.id === recipientTarget}
+              refresh={refresh}
+              onChange={(next) => setDrafts((current) => current.map((item) => item.id === next.id ? next : item))}
+              onReset={() => {
+                if (window.confirm('Confirm only after checking Gmail and finding no matching draft. Continue?')) {
+                  action.mutate({ name: 'reset-gmail-draft', body: { recipient_id: recipient.id, confirmed_no_draft: true } })
+                }
+              }}
+              onSuppress={() => action.mutate({ name: 'suppress', body: { recipient_id: recipient.id, reason: 'user' } })}
+              onRestore={() => action.mutate({ name: 'restore-suppressed', body: { recipient_id: recipient.id } })}
+            />
+          </div>
         ))}
         {!drafts.length && <div className="empty-state">No eligible recipients are available yet.</div>}
       </div>
@@ -253,10 +283,13 @@ function RedraftDialog({ feedback, busy, onFeedbackChange, onClose, onSubmit }: 
   )
 }
 
-function RecipientCard({ recipient, editable, busy, onChange, onReset, onSuppress, onRestore }: {
+function RecipientCard({ recipient, editable, busy, followupAccount, reviewFollowup, refresh, onChange, onReset, onSuppress, onRestore }: {
   recipient: Draft
   editable: boolean
   busy: boolean
+  followupAccount?: string | null
+  reviewFollowup: boolean
+  refresh: () => Promise<void>
   onChange: (recipient: Draft) => void
   onReset: () => void
   onSuppress: () => void
@@ -264,14 +297,19 @@ function RecipientCard({ recipient, editable, busy, onChange, onReset, onSuppres
 }) {
   const canEdit = editable && ['ready', 'needs_edit', 'failed'].includes(recipient.status)
   const name = [recipient.first_name, recipient.last_name].filter(Boolean).join(' ') || recipient.email || 'Recipient'
+  const originalFields = <>
+    <label className="field">Subject<input maxLength={200} value={recipient.subject ?? ''} disabled={!canEdit || busy} onChange={(event) => onChange({ ...recipient, subject: event.target.value })} /></label>
+    <label className="field">Message<textarea rows={8} maxLength={4000} value={recipient.body_text ?? ''} disabled={!canEdit || busy} onChange={(event) => onChange({ ...recipient, body_text: event.target.value })} /></label>
+  </>
   return (
     <article className="card recipient-card">
       <div className="recipient-head">
-        <input type="checkbox" aria-label={`Select ${name}`} checked={recipient.selected} disabled={!canEdit || busy} onChange={(event) => onChange({ ...recipient, selected: event.target.checked })} />
-        <div><strong>{name}</strong><small>{recipient.title || 'Employee'} · {recipient.email} · {recipient.status}</small>{recipient.gmail_draft_id && <small>Gmail draft in {recipient.gmail_account_email} · not sent</small>}<small>{recipient.relevance_reason}</small></div>
+        {!recipient.followup && <input type="checkbox" aria-label={`Select ${name}`} checked={recipient.selected} disabled={!canEdit || busy} onChange={(event) => onChange({ ...recipient, selected: event.target.checked })} />}
+        <div><strong>{name}</strong><small>{recipient.title || 'Employee'} · {recipient.email}{!recipient.followup && ` · ${recipient.status}`}</small>{!recipient.followup && recipient.gmail_draft_id && <small>Gmail draft created in {recipient.gmail_account_email}</small>}<small>{recipient.relevance_reason}</small></div>
       </div>
-      <label className="field">Subject<input maxLength={200} value={recipient.subject ?? ''} disabled={!canEdit || busy} onChange={(event) => onChange({ ...recipient, subject: event.target.value })} /></label>
-      <label className="field">Message<textarea rows={8} maxLength={4000} value={recipient.body_text ?? ''} disabled={!canEdit || busy} onChange={(event) => onChange({ ...recipient, body_text: event.target.value })} /></label>
+      {recipient.followup ? <details><summary>Original outreach draft</summary>{originalFields}</details> : originalFields}
+      {recipient.followup && <FollowupCard id={recipient.id} name={name} email={recipient.email}
+        followup={recipient.followup} account={followupAccount} selected={reviewFollowup} refresh={refresh} />}
       {recipient.error && <p className="callout error">{recipient.error}</p>}
       <div className="button-row">
         {recipient.status === 'drafting' && <button className="button" onClick={onReset}>I checked Gmail; no draft exists</button>}

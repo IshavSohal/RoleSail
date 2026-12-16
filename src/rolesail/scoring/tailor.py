@@ -156,6 +156,101 @@ def build_source_bullet_catalog(resume_text: str) -> dict[str, dict]:
     return {f"bullet_{index:03d}": bullet for index, bullet in enumerate(bullets, 1)}
 
 
+_RESUME_STRUCTURE = re.compile(r"\\(section|resumeSubheading|resumeProjectHeading|resumeItem)\b")
+_RESUME_ARGUMENT_COUNTS = {"section": 1, "resumeSubheading": 4, "resumeProjectHeading": 2, "resumeItem": 1}
+
+
+def _brace_groups(text: str, start: int, count: int) -> tuple[list[str], int]:
+    """Read up to ``count`` balanced ``{...}`` arguments starting at ``start``."""
+    groups: list[str] = []
+    index = start
+    while len(groups) < count:
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text) or text[index] != "{":
+            break
+        depth, content_start = 1, index + 1
+        index += 1
+        while index < len(text) and depth:
+            if text[index] == "{" and text[index - 1] != "\\":
+                depth += 1
+            elif text[index] == "}" and text[index - 1] != "\\":
+                depth -= 1
+            index += 1
+        groups.append(text[content_start:index - 1])
+    return groups, index
+
+
+def _section_kind(name: str) -> str:
+    lowered = name.casefold()
+    if re.search(r"\b(?:experience|employment|work history)\b", lowered):
+        return "work"
+    if "project" in lowered:
+        return "project"
+    return "other"
+
+
+def _heading_text(value: str) -> str:
+    text = _latex_to_plain_text(re.sub(r"\\href\{[^{}]*\}", "", value))
+    return re.sub(r"\s+", " ", re.sub(r"[{}$]", "", text)).strip()
+
+
+def resume_items_with_context(resume_text: str) -> list[dict]:
+    """Return resume bullets with their section kind (work, project, other) and entry heading.
+
+    Work headings read "Employer (Title)"; project headings keep their name and tech stack.
+    """
+    items: list[dict] = []
+    if r"\resumeItem{" in resume_text:
+        document = resume_text.split(r"\begin{document}", 1)[-1]
+        document = re.sub(r"(?<!\\)%.*", "", document)
+        kind, heading = "other", ""
+        for match in _RESUME_STRUCTURE.finditer(document):
+            command = match.group(1)
+            groups, _ = _brace_groups(document, match.end(), _RESUME_ARGUMENT_COUNTS[command])
+            if len(groups) < _RESUME_ARGUMENT_COUNTS[command]:
+                continue
+            if command == "section":
+                kind, heading = _section_kind(_heading_text(groups[0])), ""
+            elif command == "resumeSubheading":
+                title, _dates, employer, _location = (_heading_text(group) for group in groups)
+                heading = f"{employer} ({title})" if employer and title else employer or title
+            elif command == "resumeProjectHeading":
+                heading = _heading_text(groups[0])
+            else:
+                text = _source_bullet(groups[0])["text"]
+                if text and "#1" not in text:
+                    items.append({"text": text, "section": kind, "heading": heading})
+        return items
+
+    kind, heading, heading_lines, in_bullet = "other", "", [], False
+    for raw_line in resume_text.splitlines():
+        line = raw_line.strip()
+        bullet = re.match(r"^[\u2022*-]\s+(.+)$", line)
+        if bullet:
+            if heading_lines:
+                heading, heading_lines = " ".join(heading_lines[-2:]), []
+            items.append({"text": bullet.group(1), "section": kind, "heading": heading})
+            in_bullet = True
+        elif not line:
+            in_bullet = False
+        elif len(line.split()) <= 3 and (_section_kind(line) != "other" or line.casefold() in {
+            "education", "skills", "technical skills", "awards", "certifications",
+        }):
+            kind, heading, heading_lines, in_bullet = _section_kind(line), "", [], False
+        elif in_bullet and (
+            line[:1].islower() or line[:1].isdigit()
+            or re.search(r"(?:,|\b(?:and|or|to|with|using|from|through|remote))$", items[-1]["text"], re.IGNORECASE)
+        ):
+            items[-1]["text"] += f" {line}"
+        else:
+            heading_lines.append(line)
+            in_bullet = False
+    for item in items:
+        item["text"] = re.sub(r"\s+", " ", item["text"]).strip()
+    return items
+
+
 def resolve_source_bullets(data: dict, catalog: dict[str, object]) -> list[str]:
     """Replace model-selected bullet IDs with source text, rejecting free-form prose."""
     errors: list[str] = []

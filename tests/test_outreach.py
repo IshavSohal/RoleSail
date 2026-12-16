@@ -29,7 +29,6 @@ from rolesail.outreach.service import (
     get_batch,
     prepare_batch,
     preview_batch_schedule,
-    rank_people,
     recover_reapplied_batches,
     redraft_batch,
     restore_suppressed_recipient,
@@ -50,9 +49,9 @@ class FakeApollo:
 
     def search_people(self, **_kwargs):
         return [
-            {"id": "manager", "name": "Morgan Manager", "first_name": "Morgan", "last_name": "Manager", "title": "Engineering Manager"},
-            {"id": "leader", "name": "Lee Leader", "first_name": "Lee", "last_name": "Leader", "title": "Director of Engineering"},
-            {"id": "recruiter", "name": "Rae Recruiter", "first_name": "Rae", "last_name": "Recruiter", "title": "Technical Recruiter"},
+            {"id": "manager", "name": "Morgan Manager", "first_name": "Morgan", "last_name": "Manager", "title": "Backend Engineering Manager"},
+            {"id": "leader", "name": "Lee Leader", "first_name": "Lee", "last_name": "Leader", "title": "Director of Backend Engineering"},
+            {"id": "recruiter", "name": "Rae Recruiter", "first_name": "Rae", "last_name": "Recruiter", "title": "Backend Engineering Recruiter"},
             {"id": "peer", "name": "Sam Senior", "first_name": "Sam", "last_name": "Senior", "title": "Senior Backend Engineer"},
             {"id": "peer-2", "name": "Pat Platform", "first_name": "Pat", "last_name": "Platform", "title": "Staff Platform Engineer"},
         ]
@@ -90,6 +89,8 @@ class FakeLLM:
 
 @pytest.fixture
 def outreach_db(tmp_path, monkeypatch):
+    (tmp_path / "profile.json").write_text("{}")
+    monkeypatch.setattr("rolesail.config.PROFILE_PATH", tmp_path / "profile.json")
     monkeypatch.setattr("rolesail.outreach.service.config.RESUME_PATH", tmp_path / "resume.txt")
     monkeypatch.setattr("rolesail.outreach.service.config.RESUME_TEX_PATH", tmp_path / "resume.tex")
     conn = init_db(tmp_path / "outreach.db")
@@ -383,6 +384,17 @@ def test_prepare_review_and_send_are_idempotent(outreach_db, monkeypatch):
     assert [item["status"] for item in sent["recipients"]].count("excluded") == 3
 
 
+def test_delivery_exempts_phrases_from_the_candidates_samples(tmp_path, monkeypatch):
+    from rolesail.outreach.delivery import _candidate_voice_phrases
+
+    profile_path = tmp_path / "profile.json"
+    monkeypatch.setattr("rolesail.config.PROFILE_PATH", profile_path)
+    assert _candidate_voice_phrases() == frozenset()
+
+    profile_path.write_text(json.dumps({"outreach": {"email_samples": ["Hi Sam,\n\nI just wanted to reach out."]}}))
+    assert _candidate_voice_phrases() == frozenset({"i wanted to reach out"})
+
+
 def test_approval_rechecks_edited_message_safety(outreach_db, monkeypatch):
     monkeypatch.setenv("APOLLO_EMAIL_ACCOUNT_ID", "mailbox-1")
     outreach_db.execute(
@@ -404,7 +416,6 @@ def test_approval_rechecks_edited_message_safety(outreach_db, monkeypatch):
 
     with pytest.raises(ValueError, match="prohibited phrase: i wanted to reach out"):
         approve_batch("batch-1", [edit], confirmed=True, conn=outreach_db)
-
     row = outreach_db.execute(
         "SELECT status, body_text FROM outreach_recipients WHERE id = 'recipient-1'"
     ).fetchone()
@@ -418,11 +429,42 @@ def test_approval_rechecks_edited_message_safety(outreach_db, monkeypatch):
     assert scheduled["status"] == "scheduled"
 
 
-def test_rank_people_balances_hiring_circle():
-    people = FakeApollo().search_people()
-    ranked = rank_people(people, "Backend Engineer", "Python backend platform")
-    kinds = [item["candidate_kind"] for item in ranked[:4]]
-    assert kinds == ["manager", "leader", "recruiter", "peer"]
+def test_preparation_uses_fewer_contacts_when_the_available_titles_are_weak(outreach_db, monkeypatch):
+    class SparseApollo(FakeApollo):
+        def __init__(self):
+            super().__init__()
+            self.enriched = []
+
+        def search_people(self, **_kwargs):
+            return [
+                {"id": "unrelated", "title": "Global Sales Director"},
+                {"id": "changed", "title": "Backend Engineering Manager"},
+                {"id": "engineer", "title": "Backend Engineer"},
+            ]
+
+        def enrich_person(self, person_id):
+            self.enriched.append(person_id)
+            result = super().enrich_person(person_id)
+            return {**result, "title": "Wealth Management Director"} if person_id == "changed" else result
+
+    monkeypatch.setenv("OUTREACH_ENABLED", "true")
+    monkeypatch.setattr("rolesail.outreach.service.fetch_official_pages", lambda _domain: [])
+    monkeypatch.setattr("rolesail.outreach.service.config.load_profile", dict)
+    monkeypatch.setattr(
+        "rolesail.outreach.service._generate_messages",
+        lambda _job, recipients, *_args, **_kwargs: [
+            {**recipient, "subject": "Example backend role", "body_text": "Test draft"}
+            for recipient in recipients
+        ],
+    )
+    batch = enqueue_for_job("https://jobs.example.com/backend", outreach_db)
+    apollo = SparseApollo()
+
+    prepared = prepare_batch(batch["id"], conn=outreach_db, apollo=apollo)
+
+    assert apollo.enriched == ["changed", "engineer"]
+    assert prepared["status"] == "ready_for_review"
+    assert [item["apollo_person_id"] for item in prepared["recipients"]] == ["engineer"]
 
 
 def test_clear_cancelled_batch_removes_batch_and_recipients(outreach_db, monkeypatch):
@@ -559,7 +601,7 @@ def test_redraft_batch_reuses_recipients_and_preserves_suppressed_contacts(
             "subject": "Reliable systems at Example",
             "body_text": "A newly generated body",
             "used_facts": ["The role focuses on reliable systems"],
-            "validation_errors": [],
+            "validation_errors": ["Connect the candidate's experience to the advertised work."],
         }]
 
     monkeypatch.setattr("rolesail.outreach.service._generate_messages", generate)
@@ -581,6 +623,8 @@ def test_redraft_batch_reuses_recipients_and_preserves_suppressed_contacts(
     by_id = {item["id"]: item for item in result["recipients"]}
     assert by_id["recipient-1"]["subject"] == "Reliable systems at Example"
     assert by_id["recipient-1"]["body_text"] == "A newly generated body"
+    assert by_id["recipient-1"]["status"] == "needs_edit"
+    assert by_id["recipient-1"]["error"] == "Connect the candidate's experience to the advertised work."
     assert by_id["recipient-2"]["subject"] == "Suppressed subject"
     assert by_id["recipient-2"]["status"] == "suppressed"
 

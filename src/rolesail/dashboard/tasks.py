@@ -48,6 +48,23 @@ def run_outreach_dispatcher(
         wake_event.clear()
 
 
+def run_gmail_followup_sync(stop_event: threading.Event) -> None:
+    """Refresh Gmail conversations independently of Apollo delivery."""
+    from rolesail.outreach.followups import SYNC_INTERVAL, sync_followups
+
+    interval = SYNC_INTERVAL.total_seconds()
+    delay = interval
+    while not stop_event.is_set():
+        try:
+            sync_followups()
+        except Exception:
+            log.exception("Could not refresh Gmail follow-ups")
+            delay = min(delay * 2, 3600)
+        else:
+            delay = interval
+        stop_event.wait(delay)
+
+
 def _execute_discovery(server: DashboardHTTPServer, workers: int) -> None:
     """Run discovery (then enrich + score when LLM is configured)."""
     from rolesail.config import get_tier

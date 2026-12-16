@@ -57,7 +57,7 @@ export function JobsPage() {
               <nav className="detail-tabs" aria-label="Selected job">
                 {detailTabs.map((value) => <button key={value} className={state.tab === value ? 'active' : ''} onClick={() => state.updateParam('tab', value)}>{value[0].toUpperCase() + value.slice(1)}</button>)}
               </nav>
-              <JobDetail job={state.selectedJob} tab={state.tab} tailoring={state.tailoringQuery.data} onChooseBucket={(value) => state.updateParam('bucket', value)} />
+              <JobDetail job={state.selectedJob} tab={state.tab} recipient={state.recipient} review={state.review} tailoring={state.tailoringQuery.data} onChooseBucket={(value) => state.updateParam('bucket', value)} />
             </>
           ) : <div className="empty-state grow"><h2>No jobs match these filters</h2><p>Adjust the inbox filters, run discovery, or add a job URL.</p></div>}
         </main>

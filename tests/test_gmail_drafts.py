@@ -10,7 +10,7 @@ import pytest
 
 from rolesail.database import init_db
 from rolesail.outreach import gmail as gmail_module
-from rolesail.outreach.gmail import GmailDraftClient
+from rolesail.outreach.gmail import GmailDraftClient, GmailDraftReference
 from rolesail.outreach.service import create_gmail_drafts, reset_uncertain_gmail_draft, retry_batch
 
 
@@ -21,11 +21,11 @@ class FakeGmail:
         self.created = []
         self.failure = failure
 
-    def create_draft(self, *, recipient_email, subject, body_text):
+    def create_tracked_draft(self, *, recipient_email, subject, body_text):
         if self.failure and recipient_email == "first@example.com":
             raise self.failure
         self.created.append((recipient_email, subject, body_text))
-        return f"draft-{len(self.created)}"
+        return GmailDraftReference(f"draft-{len(self.created)}", "thread", "<initial@rolesail.local>")
 
 
 @pytest.fixture
@@ -279,7 +279,8 @@ def test_client_builds_flowing_html_draft_with_plain_text_alternative_without_se
     )
 
 
-def test_connect_stores_account_and_token_privately(tmp_path, monkeypatch):
+@pytest.mark.parametrize("follow_ups", [False, True])
+def test_connect_stores_account_and_token_privately(tmp_path, monkeypatch, follow_ups):
     class Credentials:
         refresh_token = "refresh-token"
 
@@ -290,7 +291,10 @@ def test_connect_stores_account_and_token_privately(tmp_path, monkeypatch):
         @classmethod
         def from_client_secrets_file(cls, path, scopes):
             assert path == str(tmp_path / "client.json")
-            assert scopes == [gmail_module.GMAIL_COMPOSE_SCOPE]
+            expected = [gmail_module.GMAIL_COMPOSE_SCOPE]
+            if follow_ups:
+                expected.append(gmail_module.GMAIL_READ_SCOPE)
+            assert scopes == expected
             return cls()
 
         def run_local_server(self, **kwargs):
@@ -314,7 +318,8 @@ def test_connect_stores_account_and_token_privately(tmp_path, monkeypatch):
     monkeypatch.setattr(gmail_module, "_google_modules", lambda: (Credentials, Flow, lambda *args, **kwargs: Service()))
     (tmp_path / "client.json").write_text("{}", encoding="utf-8")
 
-    assert gmail_module.connect_gmail(tmp_path / "client.json") == "personal@gmail.com"
+    assert gmail_module.connect_gmail(tmp_path / "client.json", follow_ups=follow_ups) == "personal@gmail.com"
     assert gmail_module.connected_account() == "personal@gmail.com"
+    assert gmail_module.followup_account() == ("personal@gmail.com" if follow_ups else None)
     assert stat.S_IMODE((tmp_path / "token.json").stat().st_mode) == 0o600
     assert stat.S_IMODE((tmp_path / "account.json").stat().st_mode) == 0o600

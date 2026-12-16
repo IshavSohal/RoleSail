@@ -23,7 +23,7 @@ export function useJobsWorkspace() {
     if (!current && legacy) sessionStorage.setItem('rolesailPipelineRun', legacy)
     return current ?? legacy
   })
-  const jobsQuery = useQuery({ queryKey: ['jobs'], queryFn: api.jobs, staleTime: 3_000 })
+  const jobsQuery = useQuery({ queryKey: ['jobs'], queryFn: api.jobs, staleTime: 3_000, refetchInterval: 30_000 })
   const tailoringQuery = useQuery({
     queryKey: ['tailoring-status'],
     queryFn: api.tailoringStatus,
@@ -78,9 +78,14 @@ export function useJobsWorkspace() {
       && selectedCompanies.includes(job.company)
   }), [bucket, jobs, score, search, selectedCompanies])
   const selectedUrl = params.get('job')
-  const selectedJob = filteredJobs.find((job) => job.url === selectedUrl) ?? filteredJobs[0] ?? null
+  const linkedRecipient = params.get('recipient')
+  const linkedJob = linkedRecipient ? jobs.find((job) => job.url === selectedUrl) : undefined
+  const selectedJob = linkedJob ?? filteredJobs.find((job) => job.url === selectedUrl) ?? filteredJobs[0] ?? null
+  const recipient = linkedJob ? linkedRecipient : null
+  const review = params.get('review')
 
   useEffect(() => {
+    if (jobsQuery.isPending) return
     if (selectedJob && selectedJob.url !== selectedUrl) {
       setParams((current) => {
         const next = new URLSearchParams(current)
@@ -94,13 +99,18 @@ export function useJobsWorkspace() {
         return next
       }, { replace: true })
     }
-  }, [selectedJob, selectedUrl, setParams])
+  }, [jobsQuery.isPending, selectedJob, selectedUrl, setParams])
 
   const updateParam = (key: string, value?: string) => setParams((current) => {
     const next = new URLSearchParams(current)
     if (value && value !== 'all' && !(key === 'bucket' && value === 'jobs')) next.set(key, value)
     else next.delete(key)
     if (key !== 'job' && !['tab', 'q'].includes(key)) next.delete('job')
+    if (['job', 'bucket', 'score'].includes(key)) {
+      next.delete('recipient')
+      next.delete('review')
+    }
+    if (key === 'bucket' && value === 'followups_ready') next.set('tab', 'outreach')
     return next
   })
 
@@ -112,6 +122,8 @@ export function useJobsWorkspace() {
       else next.append(companyParam, '')
     }
     next.delete('job')
+    next.delete('recipient')
+    next.delete('review')
     return next
   })
   const chooseCompany = (company: string, checked: boolean) => {
@@ -133,7 +145,7 @@ export function useJobsWorkspace() {
   const startBulkTailoring = useMutation({ mutationFn: api.startBulkTailoring, onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['tailoring-status'] }) })
 
   return {
-    jobs, filteredJobs, selectedJob, bucket, counts, score, search, tab,
+    jobs, filteredJobs, selectedJob, bucket, counts, score, search, tab, recipient, review,
     companies, selectedCompanies, updateParam, chooseCompany, setCompanySelection,
     tailoringQuery, discoveryQuery, pipelineQuery,
     startPipeline, startDiscovery, startBulkTailoring,

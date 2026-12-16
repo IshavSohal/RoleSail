@@ -1,5 +1,5 @@
 export type AppliedBucket = 'active' | 'needs_drafts' | 'drafts_done'
-export type JobBucket = 'jobs' | 'tailored' | 'needs_drafts' | 'drafts_done'
+export type JobBucket = 'jobs' | 'tailored' | 'needs_drafts' | 'drafts_done' | 'followups_ready'
 
 export interface OutreachSummary {
   batch_id: string
@@ -8,6 +8,8 @@ export interface OutreachSummary {
   sent: number
   failed: number
   review_required: boolean
+  drafts_ready?: number
+  followups_ready?: number
 }
 
 export interface Job {
@@ -114,6 +116,50 @@ export interface OutreachRecipient {
   scheduled_for?: string | null
   gmail_draft_id?: string | null
   gmail_account_email?: string | null
+  followup?: OutreachFollowup | null
+}
+
+export interface OutreachFollowup {
+  gmail_account_email: string
+  status: 'waiting_to_send' | 'waiting_for_reply' | 'ready' | 'drafting' | 'sending'
+    | 'drafted' | 'sent' | 'replied' | 'stopped' | 'skipped' | 'unavailable' | 'uncertain_draft' | 'uncertain_send'
+  thread_id: string | null
+  original_sent_at: string | null
+  due_at: string | null
+  body_text: string | null
+  exported_at: string | null
+  sent_at: string | null
+  replied_at: string | null
+  error: string | null
+}
+
+export type FollowupAction = 'send' | 'create_draft' | 'skip' | 'reset'
+
+interface NotificationBase {
+  id: string
+  created_at: string
+  /** The grouped job, or the best-scoring job of a bulk tailoring run. */
+  job_url: string
+  job_title: string
+  company: string
+  count: number
+}
+
+export interface OutreachNotification extends NotificationBase {
+  kind: 'outreach_drafts' | 'followups'
+  applied_tab: Exclude<AppliedBucket, 'active'>
+  recipient_id: string
+  needs_edit: number
+}
+
+export interface TailoredNotification extends NotificationBase {
+  kind: 'tailored'
+}
+
+export type DashboardNotification = OutreachNotification | TailoredNotification
+
+export interface NotificationsResponse {
+  items: DashboardNotification[]
 }
 
 export interface OutreachBatch {
@@ -127,6 +173,7 @@ export interface OutreachBatch {
 export interface OutreachResponse {
   batch: OutreachBatch
   gmail_account?: string | null
+  gmail_followup_account?: string | null
 }
 
 export interface UsageValue {

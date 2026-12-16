@@ -23,3 +23,13 @@ test('imports a job and updates the inbox without reloading', async ({ page }) =
   await page.getByRole('dialog').getByRole('button', { name: 'Close' }).last().click()
   await expect(page.getByText('Imported job from example.com').first()).toBeVisible()
 })
+
+test('opens and closes the notification bell in the packaged dashboard', async ({ page }) => {
+  await page.goto('/profile')
+  await page.getByRole('button', { name: 'Notifications' }).click()
+  const menu = page.getByRole('region', { name: 'Notifications' })
+  await expect(menu.getByText('You’re all caught up.')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await expect(page).toHaveURL(/\/profile$/)
+})

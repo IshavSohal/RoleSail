@@ -369,19 +369,34 @@ def dashboard(
 @app.command()
 def gmail_connect(
     credentials: Path = typer.Option(..., "--credentials", help="Google OAuth Desktop app credentials JSON."),
+    follow_ups: bool = typer.Option(False, "--follow-ups", help="Allow RoleSail to track Gmail outreach replies."),
 ) -> None:
-    """Connect a personal Gmail account for draft creation only."""
+    """Connect a personal Gmail account for outreach drafts and optional follow-ups."""
     _bootstrap()
 
     from rolesail.outreach.gmail import connect_gmail
 
     try:
-        email = connect_gmail(credentials)
+        email = connect_gmail(credentials, follow_ups=follow_ups)
+        if follow_ups:
+            from rolesail.outreach.followups import enable_for_account
+
+            enable_for_account(email)
     except Exception as exc:  # noqa: BLE001 - OAuth providers can raise several error classes
         console.print(f"[red]Gmail connection failed:[/red] {exc}")
         raise typer.Exit(code=1) from exc
-    console.print(f"[green]Connected Gmail Drafts:[/green] {email}")
-    console.print("RoleSail will create drafts only. Schedule or send them yourself in Gmail.")
+    if follow_ups:
+        from rolesail.outreach.followups import sync_followups
+
+        try:
+            sync_followups(batch_size=-1)
+        except Exception:
+            log.exception("Could not look up existing Gmail drafts")
+            console.print("[yellow]The dashboard will retry tracking existing drafts.[/yellow]")
+        console.print(f"[green]Connected Gmail with follow-ups enabled for {email}.[/green]")
+    else:
+        console.print(f"[green]Connected Gmail Drafts:[/green] {email}")
+        console.print("Create drafts from RoleSail and schedule or send them in Gmail.")
 
 
 @app.command()
@@ -560,9 +575,15 @@ def doctor() -> None:
             gmail_email or "Run rolesail gmail-connect --credentials PATH to create drafts",
         ))
         try:
-            samples = load_profile().get("outreach", {}).get("writing_samples", [])
+            outreach_profile = load_profile().get("outreach", {})
+            samples = outreach_profile.get("writing_samples", [])
+            email_samples = outreach_profile.get("email_samples", [])
             marker = ok_mark if len(samples) >= 3 else fail_mark
-            results.append(("Outreach style", marker, f"{len(samples)} writing samples configured; 3 required"))
+            detail = (
+                f"{len(samples)} writing samples configured; 3 required. "
+                f"{len(email_samples)} email samples (optional, recommended)"
+            )
+            results.append(("Outreach style", marker, detail))
         except (OSError, ValueError):
             results.append(("Outreach style", fail_mark, "Profile could not be loaded"))
     else:

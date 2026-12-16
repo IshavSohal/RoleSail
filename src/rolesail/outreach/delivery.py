@@ -18,6 +18,7 @@ from rolesail.outreach.composition import (
     _flowing_email_body,
     _require_company_in_subjects,
     _require_safe_reviewed_messages,
+    _voice_phrases,
 )
 from rolesail.outreach.repository import _batch_row, get_batch, is_suppressed
 
@@ -40,6 +41,15 @@ def _utc_now() -> datetime:
 
 def _body_html(body: str) -> str:
     return "".join(f"<p>{html.escape(paragraph).replace(chr(10), '<br>')}</p>" for paragraph in body.split("\n\n") if paragraph.strip())
+
+
+def _candidate_voice_phrases() -> frozenset[str]:
+    """Return phrases exempted by the candidate's samples; an unreadable profile exempts nothing."""
+    try:
+        return _voice_phrases(config.load_profile())
+    except (OSError, ValueError):
+        log.warning("Could not load the profile for outreach phrase exemptions", exc_info=True)
+        return frozenset()
 
 
 def schedule_settings(profile: dict | None = None) -> dict:
@@ -390,7 +400,7 @@ def create_gmail_drafts(
         str(job["company"] or ""),
         [edit for edit in edits if selected[edit[0]]["status"] != "drafted"],
     )
-    _require_safe_reviewed_messages(edits)
+    _require_safe_reviewed_messages(edits, _candidate_voice_phrases())
 
     conn.execute("SAVEPOINT gmail_draft_approval")
     try:
@@ -424,10 +434,10 @@ def create_gmail_drafts(
         if not claimed:
             continue
         try:
-            draft_id = gmail.create_draft(
+            draft = gmail.create_tracked_draft(
                 recipient_email=selected[item_id]["email"], subject=subject, body_text=body
             )
-            if not draft_id:
+            if not draft.id:
                 raise RuntimeError("Gmail returned no draft ID")
         except Exception as exc:  # noqa: BLE001 - an interrupted create may have succeeded remotely
             status_code = getattr(getattr(exc, "resp", None), "status", None)
@@ -443,8 +453,9 @@ def create_gmail_drafts(
         else:
             conn.execute(
                 "UPDATE outreach_recipients SET status = 'drafted', gmail_draft_id = ?, "
+                "gmail_thread_id = ?, gmail_message_id_header = ?, "
                 "error = NULL, updated_at = ? WHERE id = ?",
-                (draft_id, _now(), item_id),
+                (draft.id, draft.thread_id, draft.message_id_header, _now(), item_id),
             )
         conn.commit()
     _update_batch_after_send(batch["id"], conn)
@@ -522,7 +533,7 @@ def approve_batch(
     if len(set(selected_ids)) != len(selected_ids):
         raise ValueError("A recipient can only be selected once")
     _require_company_in_subjects(str(job["company"] or ""), normalized_edits)
-    _require_safe_reviewed_messages(normalized_edits)
+    _require_safe_reviewed_messages(normalized_edits, _candidate_voice_phrases())
     settings = schedule_settings()
     conn.execute("SAVEPOINT approve_outreach")
     try:

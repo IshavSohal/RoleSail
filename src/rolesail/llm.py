@@ -82,7 +82,7 @@ def _detect_provider() -> tuple[str, str, str]:
 def _openai_allows_custom_temperature(model: str) -> bool:
     """Return False for OpenAI models that only accept the default temperature."""
     m = model.lower()
-    return not m.startswith(("gpt-5", "o1", "o3", "o4"))
+    return not m.startswith(("gpt-5", "gpt-6-luna", "o1", "o3", "o4"))
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +305,6 @@ class LLMClient:
             "messages": messages,
             token_param: max_tokens,
         }
-        # gpt-5* / o-series reject non-default temperature values.
         if not is_openai or _openai_allows_custom_temperature(self.model):
             payload["temperature"] = temperature
         elif temperature != 1:
@@ -326,7 +325,7 @@ class LLMClient:
         if resp.status_code == 403 and self._is_gemini:
             raise _GeminiCompatForbidden(resp)
 
-        text, usage = self._handle_compat_response(resp)
+        text, usage, finish_reason = self._handle_compat_response(resp)
         prompt_details = usage.get("prompt_tokens_details") or {}
         prompt_tokens = usage.get("prompt_tokens")
         cache_read_tokens = prompt_details.get("cached_tokens", 0) or 0
@@ -346,13 +345,16 @@ class LLMClient:
                 "cache_write": cache_write_tokens,
             },
         )
+        if finish_reason == "length" and not (text or "").strip():
+            raise LLMOutputLimitError(max_tokens)
         return text
 
     @staticmethod
-    def _handle_compat_response(resp: httpx.Response) -> tuple[str, dict]:
+    def _handle_compat_response(resp: httpx.Response) -> tuple[str, dict, str | None]:
         resp.raise_for_status()
         data = resp.json()
-        return data["choices"][0]["message"]["content"], data.get("usage") or {}
+        choice = data["choices"][0]
+        return choice["message"]["content"], data.get("usage") or {}, choice.get("finish_reason")
 
     # -- public API ---------------------------------------------------------
 
@@ -447,6 +449,17 @@ class LLMClient:
 
     def close(self) -> None:
         self._client.close()
+
+
+class LLMOutputLimitError(RuntimeError):
+    """The model spent its whole output budget, typically on hidden reasoning, before writing any text."""
+
+    def __init__(self, max_tokens: int) -> None:
+        super().__init__(
+            f"The model reached its {max_tokens:,}-token output limit before writing a response. "
+            "Reasoning models count hidden reasoning toward this limit."
+        )
+        self.max_tokens = max_tokens
 
 
 class _GeminiCompatForbidden(Exception):

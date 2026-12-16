@@ -138,7 +138,8 @@ def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
             last_attempted_at     TEXT,
             apply_duration_ms     INTEGER,
             apply_task_id         TEXT,
-            verification_confidence TEXT
+            verification_confidence TEXT,
+            outreach_done_at      TEXT
         )
     """)
     conn.execute("""
@@ -197,6 +198,8 @@ def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
             apollo_message_id TEXT,
             gmail_draft_id TEXT,
             gmail_account_email TEXT,
+            gmail_thread_id TEXT,
+            gmail_message_id_header TEXT,
             first_name TEXT,
             last_name TEXT,
             title TEXT,
@@ -221,6 +224,36 @@ def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
             UNIQUE(batch_id, apollo_person_id),
             FOREIGN KEY(batch_id) REFERENCES outreach_batches(id)
         );
+
+        CREATE TABLE IF NOT EXISTS outreach_followup_accounts (
+            email TEXT PRIMARY KEY,
+            enabled_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS outreach_followups (
+            recipient_id TEXT PRIMARY KEY,
+            gmail_account_email TEXT NOT NULL,
+            status TEXT NOT NULL,
+            thread_id TEXT,
+            original_message_id TEXT,
+            original_message_id_header TEXT,
+            original_sent_at TEXT,
+            due_at TEXT,
+            ready_at TEXT,
+            body_text TEXT,
+            action_message_id_header TEXT,
+            action_started_at TEXT,
+            gmail_draft_id TEXT,
+            exported_at TEXT,
+            sent_at TEXT,
+            replied_at TEXT,
+            checked_at TEXT,
+            error TEXT,
+            FOREIGN KEY(recipient_id) REFERENCES outreach_recipients(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_outreach_followups_sync
+            ON outreach_followups(gmail_account_email, status, checked_at);
 
         CREATE TABLE IF NOT EXISTS company_research (
             domain TEXT PRIMARY KEY,
@@ -348,6 +381,8 @@ _ALL_COLUMNS: dict[str, str] = {
     "apply_duration_ms": "INTEGER",
     "apply_task_id": "TEXT",
     "verification_confidence": "TEXT",
+    # Set when the user moves an application out of "Needs drafts" by hand.
+    "outreach_done_at": "TEXT",
 }
 
 _OUTREACH_RECIPIENT_COLUMNS: dict[str, str] = {
@@ -357,6 +392,8 @@ _OUTREACH_RECIPIENT_COLUMNS: dict[str, str] = {
     "last_attempt_at": "TEXT",
     "gmail_draft_id": "TEXT",
     "gmail_account_email": "TEXT",
+    "gmail_thread_id": "TEXT",
+    "gmail_message_id_header": "TEXT",
     "status_before_suppression": "TEXT",
 }
 
