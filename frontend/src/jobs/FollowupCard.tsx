@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
+import type { useDraftAutosave } from './useDraftAutosave'
 import { api } from '../api'
 import type { FollowupAction, OutreachFollowup } from '../types'
 
@@ -23,20 +24,21 @@ function timestamp(value: string) {
   return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-export function FollowupCard({ id, name, email, followup, account, selected, refresh }: {
+export function FollowupCard({ id, name, email, followup, account, selected, autosave, refresh }: {
   id: string
   name: string
   email?: string
   followup: OutreachFollowup
   account?: string | null
   selected: boolean
+  autosave: ReturnType<typeof useDraftAutosave>
   refresh: () => Promise<void>
 }) {
   const [open, setOpen] = useState(selected)
-  const [editedBody, setEditedBody] = useState<string>()
-  const body = editedBody ?? followup.body_text ?? ''
+  const body = followup.body_text ?? ''
   const available = account === followup.gmail_account_email
   const action = useMutation({
+    scope: autosave.scope,
     mutationFn: (action: FollowupAction) => api.reviewFollowup({
       recipient_id: id,
       action,
@@ -51,8 +53,13 @@ export function FollowupCard({ id, name, email, followup, account, selected, ref
     if (selected) setOpen(true)
   }, [selected])
 
+  function submit(name: FollowupAction) {
+    autosave.flush()
+    action.mutate(name)
+  }
+
   function send() {
-    if (window.confirm(`Send this follow-up to ${email ?? name} from ${account} now?`)) action.mutate('send')
+    if (window.confirm(`Send this follow-up to ${email ?? name} from ${account} now?`)) submit('send')
   }
 
   const ready = followup.status === 'ready'
@@ -78,19 +85,19 @@ export function FollowupCard({ id, name, email, followup, account, selected, ref
       {ready && open && (
         <>
           <label className="field">Follow-up message
-            <textarea rows={5} maxLength={4000} value={body} disabled={action.isPending} onChange={(event) => setEditedBody(event.target.value)} />
+            <textarea rows={5} maxLength={4000} value={body} disabled={action.isPending} onChange={(event) => autosave.change({ recipient_id: id, followup: true, body_text: event.target.value })} />
           </label>
           {!available && <p className="muted">Reconnect {followup.gmail_account_email} with Gmail follow-ups enabled to deliver this message.</p>}
           <div className="button-row wrap">
             <button className="button primary" disabled={action.isPending || !available || !body.trim()} onClick={send}>Send now</button>
-            <button className="button" disabled={action.isPending || !available || !body.trim()} onClick={() => action.mutate('create_draft')}>Create Gmail draft</button>
-            <button className="button subtle" disabled={action.isPending} onClick={() => action.mutate('skip')}>Skip follow-up</button>
+            <button className="button" disabled={action.isPending || !available || !body.trim()} onClick={() => submit('create_draft')}>Create Gmail draft</button>
+            <button className="button subtle" disabled={action.isPending} onClick={() => submit('skip')}>Skip follow-up</button>
           </div>
         </>
       )}
       {uncertain && available && (
         <button className="button" disabled={action.isPending} onClick={() => {
-          if (window.confirm('Check Gmail Sent and Drafts. Confirm only if you found no matching follow-up.')) action.mutate('reset')
+          if (window.confirm('Check Gmail Sent and Drafts. Confirm only if you found no matching follow-up.')) submit('reset')
         }}>I checked Gmail</button>
       )}
       {followup.error && <p className="callout warning" role="status">{followup.error}</p>}

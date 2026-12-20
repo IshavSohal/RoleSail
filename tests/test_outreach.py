@@ -14,7 +14,6 @@ from rolesail.outreach.apollo import ApolloClient, ApolloError
 from rolesail.outreach.service import (
     _flowing_email_body,
     _generate_messages,
-    _master_resume_context,
     _message_errors,
     _next_eligible_time,
     _outreach_job_link,
@@ -53,7 +52,7 @@ class FakeApollo:
             {"id": "leader", "name": "Lee Leader", "first_name": "Lee", "last_name": "Leader", "title": "Director of Backend Engineering"},
             {"id": "recruiter", "name": "Rae Recruiter", "first_name": "Rae", "last_name": "Recruiter", "title": "Backend Engineering Recruiter"},
             {"id": "peer", "name": "Sam Senior", "first_name": "Sam", "last_name": "Senior", "title": "Senior Backend Engineer"},
-            {"id": "peer-2", "name": "Pat Platform", "first_name": "Pat", "last_name": "Platform", "title": "Staff Platform Engineer"},
+            {"id": "peer-2", "name": "Pat Peer", "first_name": "Pat", "last_name": "Peer", "title": "Staff Backend Engineer"},
         ]
 
     def enrich_person(self, person_id):
@@ -112,48 +111,6 @@ def outreach_db(tmp_path, monkeypatch):
 def test_enqueue_is_disabled_by_default(outreach_db, monkeypatch):
     monkeypatch.delenv("OUTREACH_ENABLED", raising=False)
     assert enqueue_for_job("https://jobs.example.com/backend", outreach_db) is None
-
-
-def test_master_resume_context_prefers_tex_and_redacts_contact_details(tmp_path, monkeypatch):
-    text_path = tmp_path / "resume.txt"
-    tex_path = tmp_path / "resume.tex"
-    text_path.write_text("The text resume must not be selected", encoding="utf-8")
-    tex_path.write_text(
-        "Ishav Sohal | ishav@example.com | +1 (416) 555-0199 | 123 Main St | A1A 1A1\n"
-        "https://linkedin.com/in/ishav https://ishav.dev\n"
-        "Built a deployment platform that reduced release time by 40%.",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_PATH", text_path)
-    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_TEX_PATH", tex_path)
-    profile = {
-        "personal": {
-            "email": "ishav@example.com",
-            "phone": "+1 (416) 555-0199",
-            "address": "123 Main St",
-            "postal_code": "A1A 1A1",
-            "linkedin_url": "https://linkedin.com/in/ishav",
-            "website_url": "https://ishav.dev",
-        }
-    }
-
-    context = _master_resume_context(profile)
-
-    assert "The text resume" not in context
-    assert "Built a deployment platform that reduced release time by 40%." in context
-    assert "ishav@example.com" not in context
-    assert "416" not in context
-    assert "123 Main St" not in context
-    assert "A1A 1A1" not in context
-    assert "linkedin.com" not in context
-    assert "ishav.dev" not in context
-
-
-def test_master_resume_context_is_optional(tmp_path, monkeypatch):
-    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_PATH", tmp_path / "missing.txt")
-    monkeypatch.setattr("rolesail.outreach.service.config.RESUME_TEX_PATH", tmp_path / "missing.tex")
-
-    assert _master_resume_context({}) == ""
 
 
 @pytest.mark.parametrize("mark_function", ["mark_job", "mark_result"])
@@ -467,6 +424,83 @@ def test_preparation_uses_fewer_contacts_when_the_available_titles_are_weak(outr
     assert [item["apollo_person_id"] for item in prepared["recipients"]] == ["engineer"]
 
 
+def test_prepare_passes_person_titles_and_prefers_titled_pool(outreach_db, monkeypatch):
+    class TitleAwareApollo(FakeApollo):
+        def __init__(self):
+            super().__init__()
+            self.searches = []
+
+        def search_people(self, **kwargs):
+            self.searches.append(kwargs)
+            if kwargs.get("titles"):
+                return [
+                    {
+                        "id": "listen-eng",
+                        "name": "Lee Listen",
+                        "first_name": "Lee",
+                        "last_name": "Listen",
+                        "title": "Software Engineer, Listen",
+                    },
+                    {
+                        "id": "swe",
+                        "name": "Sam Senior",
+                        "first_name": "Sam",
+                        "last_name": "Senior",
+                        "title": "Senior Software Engineer",
+                    },
+                ]
+            return [
+                {
+                    "id": "network",
+                    "name": "Ned Network",
+                    "first_name": "Ned",
+                    "last_name": "Network",
+                    "title": "Lead Network Engineer",
+                },
+                {
+                    "id": "architect",
+                    "name": "Alex Architect",
+                    "first_name": "Alex",
+                    "last_name": "Architect",
+                    "title": "Lead Qualified Solution Architect",
+                },
+            ]
+
+    monkeypatch.setenv("OUTREACH_ENABLED", "true")
+    monkeypatch.setattr("rolesail.outreach.service.fetch_official_pages", lambda _domain: [])
+    monkeypatch.setattr("rolesail.outreach.service.config.load_profile", dict)
+    monkeypatch.setattr(
+        "rolesail.outreach.service._generate_messages",
+        lambda _job, recipients, *_args, **_kwargs: [
+            {**recipient, "subject": "Listen role", "body_text": "Test draft"}
+            for recipient in recipients
+        ],
+    )
+    outreach_db.execute(
+        "UPDATE jobs SET title = ?, full_description = ? WHERE url = ?",
+        (
+            "Software Engineer",
+            "Listen builds AI-moderated interviews. Enabling Listen is a top priority. "
+            "We find people in a network of millions. Listen Twins simulates behavior.",
+            "https://jobs.example.com/backend",
+        ),
+    )
+    outreach_db.commit()
+    batch = enqueue_for_job("https://jobs.example.com/backend", outreach_db)
+    apollo = TitleAwareApollo()
+
+    prepared = prepare_batch(batch["id"], conn=outreach_db, apollo=apollo)
+
+    titled_searches = [call for call in apollo.searches if call.get("titles")]
+    assert titled_searches
+    titled = {item.casefold() for item in titled_searches[0]["titles"]}
+    assert "software engineer" in titled
+    assert "listen" in titled
+    assert prepared["status"] == "ready_for_review"
+    assert [item["apollo_person_id"] for item in prepared["recipients"]] == ["listen-eng", "swe"]
+    assert "network" not in {item["apollo_person_id"] for item in prepared["recipients"]}
+
+
 def test_clear_cancelled_batch_removes_batch_and_recipients(outreach_db, monkeypatch):
     monkeypatch.setenv("OUTREACH_ENABLED", "true")
     batch = enqueue_for_job("https://jobs.example.com/backend", outreach_db)
@@ -542,10 +576,6 @@ def test_redraft_batch_reuses_recipients_and_preserves_suppressed_contacts(
         "rolesail.outreach.service.config.load_profile",
         lambda: {"personal": {"full_name": "Test User"}},
     )
-    monkeypatch.setattr(
-        "rolesail.outreach.service._master_resume_context",
-        lambda _profile: "Latest saved master resume",
-    )
     batch = enqueue_for_job("https://jobs.example.com/backend", outreach_db)
     now_text = "2026-09-10T14:00:00+00:00"
     outreach_db.executemany(
@@ -579,22 +609,13 @@ def test_redraft_batch_reuses_recipients_and_preserves_suppressed_contacts(
     )["status"] == "cancelled"
     captured = {}
 
-    def generate(
-        job,
-        recipients,
-        research,
-        profile,
-        redraft_feedback="",
-        *,
-        master_resume="",
-    ):
+    def generate(job, recipients, research, profile, redraft_feedback=""):
         captured.update(
             job=job,
             recipients=recipients,
             research=research,
             profile=profile,
             redraft_feedback=redraft_feedback,
-            master_resume=master_resume,
         )
         return [{
             **recipients[0],
@@ -616,7 +637,6 @@ def test_redraft_batch_reuses_recipients_and_preserves_suppressed_contacts(
     assert [item["person_id"] for item in captured["recipients"]] == ["person-1"]
     assert captured["recipients"][0]["candidate_kind"] == "manager"
     assert captured["research"] == {"apollo": {"name": "Example"}}
-    assert captured["master_resume"] == "Latest saved master resume"
     assert captured["redraft_feedback"] == (
         "Make the openings more direct and emphasize backend experience."
     )
@@ -907,6 +927,28 @@ def test_unapplying_job_cancels_remaining_schedule(outreach_db, monkeypatch):
         "SELECT status FROM outreach_recipients WHERE id = 'pending'"
     ).fetchone()[0]
     assert status == "cancelled"
+
+
+def test_save_unfinished_outreach(outreach_db, monkeypatch):
+    from rolesail.outreach.repository import save_draft
+
+    monkeypatch.setenv("OUTREACH_ENABLED", "true")
+    batch = enqueue_for_job("https://jobs.example.com/backend", outreach_db)
+    outreach_db.execute("UPDATE outreach_batches SET status = 'ready_for_review'")
+    outreach_db.execute(
+        "INSERT INTO outreach_recipients (id, batch_id, apollo_person_id, status, created_at, updated_at) "
+        "VALUES ('editing', ?, 'person-1', 'needs_edit', 'now', 'now')", (batch["id"],)
+    )
+    save_draft("editing", "One\nTwo  ", subject="", conn=outreach_db)
+    loaded = get_batch(batch["id"], outreach_db)
+    item = loaded["recipients"][0]
+    assert loaded["status"] == "ready_for_review"
+    assert (item["subject"], item["body_text"], item["status"]) == ("", "One\nTwo  ", "needs_edit")
+    with pytest.raises(ValueError):
+        save_draft("editing", "message", subject="bad\nheader", conn=outreach_db)
+    outreach_db.execute("UPDATE outreach_batches SET status = 'cancelled'")
+    with pytest.raises(RuntimeError):
+        save_draft("editing", "", subject="late", conn=outreach_db)
 
 
 def test_existing_outreach_is_displayed_without_hard_wraps(outreach_db, monkeypatch):

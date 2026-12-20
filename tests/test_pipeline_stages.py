@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import inspect
+import threading
+import time
 from datetime import UTC, datetime
 
 from rolesail import pipeline
 from rolesail.database import delete_jobs_older_than, get_jobs_by_stage, get_stats, init_db
-from rolesail.pipeline import _PENDING_SQL, _resolve_stages
+from rolesail.enrichment.detail import SKIP_DETAIL_SITES
+from rolesail.pipeline import _PENDING_SQL, _enrich_pending_sql, _resolve_stages
 
 
 def test_discover_includes_enrich_and_score_when_llm_available(monkeypatch) -> None:
@@ -145,3 +148,115 @@ def test_pending_tailoring_excludes_jobs_already_applied_to(tmp_path) -> None:
 
     pipeline_count = connection.execute(_PENDING_SQL["tailor"], (7,)).fetchone()[0]
     assert pipeline_count == 1
+
+
+def test_pending_enrich_excludes_skip_detail_sites(tmp_path) -> None:
+    connection = init_db(tmp_path / "jobs.db")
+    connection.executemany(
+        "INSERT INTO jobs (url, title, site, discovery_status) VALUES (?, ?, ?, ?)",
+        [
+            ("https://example.com/ok", "Engineer", "Greenhouse", "accepted"),
+            ("https://glassdoor.com/1", "Skip me", "glassdoor", "accepted"),
+            ("https://google.com/1", "Skip me", "google", "accepted"),
+            ("https://workopolis.com/1", "Skip me", "Workopolis", "accepted"),
+        ],
+    )
+    connection.commit()
+
+    sql = _enrich_pending_sql()
+    assert connection.execute(sql).fetchone()[0] == 1
+    for site in SKIP_DETAIL_SITES:
+        assert f"site != '{site}'" in sql
+
+
+def test_streaming_stage_backs_off_on_errors(monkeypatch) -> None:
+    calls: list[str] = []
+    waits: list[float | None] = []
+    update_calls: list[dict] = []
+
+    def failing_runner(**_kwargs):
+        calls.append("run")
+        return {"status": "error: database is locked"}
+
+    monkeypatch.setitem(pipeline._STAGE_RUNNERS, "score", failing_runner)
+    monkeypatch.setattr(pipeline, "_STREAM_PASS_MIN_INTERVAL", 0.01)
+    monkeypatch.setattr(pipeline, "_STREAM_POLL_INTERVAL", 0.08)
+    monkeypatch.setattr(pipeline, "_count_pending", lambda stage, min_score=7: 1)
+    monkeypatch.setattr(
+        "rolesail.usage.update_run",
+        lambda run_id, **kwargs: update_calls.append({"run_id": run_id, **kwargs}),
+    )
+    monkeypatch.setattr("rolesail.usage.usage_context", lambda *_a, **_k: _NullContext())
+
+    stop = threading.Event()
+    original_wait = stop.wait
+
+    def tracking_wait(timeout=None):
+        waits.append(timeout)
+        if len(calls) >= 4:
+            stop.set()
+            return True
+        return original_wait(timeout=timeout)
+
+    stop.wait = tracking_wait  # type: ignore[method-assign]
+
+    tracker = pipeline._StageTracker()
+    tracker.mark_done("enrich")
+
+    started = time.monotonic()
+    pipeline._run_stage_streaming(
+        "score",
+        tracker,
+        stop,
+        run_id="run-1",
+    )
+    elapsed = time.monotonic() - started
+
+    assert 4 <= len(calls) <= 8
+    assert elapsed >= 0.01 + 0.02 + 0.04  # exponential backoff on errors
+    assert waits[0] == 0.01
+    assert waits[1] == 0.02
+    assert waits[2] == 0.04
+    assert update_calls == [{"run_id": "run-1", "current_stage": "score"}]
+
+
+def test_streaming_stage_sleeps_after_successful_pass(monkeypatch) -> None:
+    calls = {"n": 0}
+    waits: list[float | None] = []
+
+    def ok_runner(**_kwargs):
+        calls["n"] += 1
+        return {"status": "ok"}
+
+    monkeypatch.setitem(pipeline._STAGE_RUNNERS, "score", ok_runner)
+    monkeypatch.setattr(pipeline, "_STREAM_PASS_MIN_INTERVAL", 0.05)
+    monkeypatch.setattr(pipeline, "_STREAM_POLL_INTERVAL", 10)
+    monkeypatch.setattr(pipeline, "_count_pending", lambda stage, min_score=7: 1)
+    monkeypatch.setattr("rolesail.usage.usage_context", lambda *_a, **_k: _NullContext())
+
+    stop = threading.Event()
+    original_wait = stop.wait
+
+    def tracking_wait(timeout=None):
+        waits.append(timeout)
+        if calls["n"] >= 2:
+            stop.set()
+            return True
+        return original_wait(timeout=timeout)
+
+    stop.wait = tracking_wait  # type: ignore[method-assign]
+
+    tracker = pipeline._StageTracker()
+    tracker.mark_done("enrich")
+    pipeline._run_stage_streaming("score", tracker, stop)
+
+    assert calls["n"] >= 2
+    assert waits[0] == 0.05
+
+
+class _NullContext:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_exc):
+        return False

@@ -30,7 +30,6 @@ export function App() {
           <NavLink to="/" end>Job inbox</NavLink>
           <NavLink to="/profile">Profile</NavLink>
         </nav>
-        <button className="theme-button" onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'}>{theme === 'dark' ? '☀ Light' : '◐ Dark'}</button>
         <button className="spend-widget" onClick={() => setUsageOpen(true)} aria-haspopup="dialog">
           <small>AI spend · this month</small>
           <strong>{money(usage.data?.month?.cost_usd)}</strong>
@@ -38,7 +37,10 @@ export function App() {
         </button>
       </aside>
       <div className="app-main">
-        <header className="app-topbar"><NotificationBell feed={notifications} /></header>
+        <header className="app-topbar">
+          <button className="theme-button" onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-pressed={theme === 'dark'}>{theme === 'dark' ? '☀' : '◐'}</button>
+          <NotificationBell feed={notifications} />
+        </header>
         <Routes>
           <Route path="/" element={<JobsPage />} />
           <Route path="/profile" element={<ProfilePage />} />

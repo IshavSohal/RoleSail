@@ -210,6 +210,7 @@ def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
             relevance_reason TEXT,
             subject TEXT,
             body_text TEXT,
+            draft_edited INTEGER NOT NULL DEFAULT 0,
             source_facts_json TEXT,
             status TEXT NOT NULL DEFAULT 'ready',
             status_before_suppression TEXT,
@@ -394,6 +395,7 @@ _OUTREACH_RECIPIENT_COLUMNS: dict[str, str] = {
     "gmail_account_email": "TEXT",
     "gmail_thread_id": "TEXT",
     "gmail_message_id_header": "TEXT",
+    "draft_edited": "INTEGER NOT NULL DEFAULT 0",
     "status_before_suppression": "TEXT",
 }
 

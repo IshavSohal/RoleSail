@@ -45,10 +45,40 @@ def get_batch(identifier: str, conn: sqlite3.Connection | None = None) -> dict |
         item = dict(recipient)
         item["source_facts"] = _loads(item.pop("source_facts_json", None), [])
         item["followup"] = followups.get(item["id"])
-        if item.get("body_text"):
+        # Only legacy/generated prose needs reflow. Keep manual edits verbatim.
+        if not item.pop("draft_edited") and item.get("body_text"):
             item["body_text"] = _flowing_email_body(item["body_text"])
         batch["recipients"].append(item)
     return batch
+
+
+def save_draft(
+    recipient_id: str, body_text: str, *, subject: str | None = None, followup: bool = False,
+    conn: sqlite3.Connection | None = None,
+) -> None:
+    """Save unfinished review text without changing eligibility or authorizing delivery."""
+    if not isinstance(recipient_id, str) or not recipient_id or not isinstance(followup, bool):
+        raise ValueError("Invalid outreach draft identifier")
+    if not isinstance(body_text, str) or len(body_text) > 4000:
+        raise ValueError("Draft messages must be at most 4000 characters")
+    conn = conn or get_connection()
+    if followup:
+        result = conn.execute(
+            "UPDATE outreach_followups SET body_text = ? WHERE recipient_id = ? AND status = 'ready'",
+            (body_text, recipient_id),
+        )
+    else:
+        if not isinstance(subject, str) or len(subject) > 200 or "\n" in subject or "\r" in subject:
+            raise ValueError("Draft subjects must be one line of at most 200 characters")
+        result = conn.execute(
+            "UPDATE outreach_recipients SET subject = ?, body_text = ?, draft_edited = 1, updated_at = ? "
+            "WHERE id = ? AND status IN ('ready', 'needs_edit', 'failed') AND gmail_draft_id IS NULL "
+            "AND batch_id IN (SELECT id FROM outreach_batches WHERE status IN ('ready_for_review', 'failed', 'partial_failed'))",
+            (subject, body_text, datetime.now(UTC).isoformat(), recipient_id),
+        )
+    conn.commit()
+    if not result.rowcount:
+        raise RuntimeError("This outreach draft is no longer editable")
 
 
 def outreach_review_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:

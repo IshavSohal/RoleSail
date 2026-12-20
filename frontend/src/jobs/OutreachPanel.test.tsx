@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
 import { vi } from 'vitest'
@@ -27,6 +27,78 @@ function renderPanel() {
 }
 
 describe('OutreachPanel', () => {
+  it('saves unfinished text when leaving immediately and reloads it on return', async () => {
+    let saved = { ...recipient, status: 'ready' }
+    const requests: unknown[] = []
+    server.use(
+      http.get('/api/outreach', () => HttpResponse.json({
+        batch: { id: 'batch-1', status: 'ready_for_review', recipients: [saved] },
+      })),
+      http.post('/api/outreach/draft', async ({ request }) => {
+        const edit = await request.json() as { subject: string; body_text: string }
+        requests.push(edit)
+        saved = { ...saved, subject: edit.subject, body_text: edit.body_text }
+        return HttpResponse.json({ updated: true })
+      }),
+    )
+    const panel = renderPanel()
+    fireEvent.change(await screen.findByLabelText('Subject'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'One\nTwo  ' } })
+    panel.unmount()
+    await waitFor(() => expect(requests).toEqual([{ recipient_id: recipient.id, subject: '', body_text: 'One\nTwo  ' }]))
+    renderPanel()
+    expect(await screen.findByLabelText('Subject')).toHaveValue('')
+    expect(screen.getByLabelText('Message')).toHaveValue('One\nTwo  ')
+  })
+
+  it('keeps newer edits through an earlier save and retries a failed save', async () => {
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => { release = resolve })
+    const bodies: string[] = []
+    server.use(
+      http.get('/api/outreach', () => HttpResponse.json({
+        batch: { id: 'batch-1', status: 'ready_for_review', recipients: [{ ...recipient, status: 'ready' }] },
+      })),
+      http.post('/api/outreach/draft', async ({ request }) => {
+        bodies.push((await request.json() as { body_text: string }).body_text)
+        if (bodies.length === 1) await wait
+        else if (bodies.length === 2) return HttpResponse.json({ error: 'Try again' }, { status: 500 })
+        return HttpResponse.json({ updated: true })
+      }),
+    )
+    renderPanel()
+    const message = await screen.findByLabelText('Message')
+    await userEvent.click(screen.getByRole('checkbox'))
+    fireEvent.change(message, { target: { value: 'First' } })
+    await waitFor(() => expect(bodies).toEqual(['First']))
+    fireEvent.change(message, { target: { value: 'Second' } })
+    release()
+    await userEvent.click(await screen.findByRole('button', { name: 'Retry save' }))
+    await waitFor(() => expect(bodies).toEqual(['First', 'Second', 'Second']))
+    await waitFor(() => expect(screen.queryByText('Saving edits…')).not.toBeInTheDocument())
+    expect(message).toHaveValue('Second')
+    expect(screen.getByRole('checkbox')).not.toBeChecked()
+  })
+
+  it('saves a follow-up without exporting or sending it', async () => {
+    let saved: unknown
+    server.use(
+      http.get('/api/outreach', () => HttpResponse.json({
+        batch: { id: 'batch-1', status: 'drafted', recipients: [{
+          ...recipient, status: 'drafted', followup: { status: 'ready', body_text: 'Original' },
+        }] },
+      })),
+      http.post('/api/outreach/draft', async ({ request }) => {
+        saved = await request.json()
+        return HttpResponse.json({ updated: true })
+      }),
+    )
+    renderPanel()
+    await userEvent.click(await screen.findByText('Review follow-up'))
+    fireEvent.change(screen.getByLabelText('Follow-up message'), { target: { value: 'Checking in' } })
+    await waitFor(() => expect(saved).toEqual({ recipient_id: recipient.id, followup: true, body_text: 'Checking in' }))
+  })
+
   it('starts Apollo preparation only after the user confirms the manual action', async () => {
     let prepareRequest: Record<string, unknown> | undefined
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)

@@ -40,7 +40,7 @@ describe('ProfilePage', () => {
     }))
     renderPage()
 
-    expect(await screen.findByLabelText(/Writing samples, used for vocabulary/)).toHaveValue('First sample')
+    expect(await screen.findByLabelText(/Writing samples, used for how you introduce yourself/)).toHaveValue('First sample')
     const emailSamples = screen.getByLabelText(/Email samples/)
     await userEvent.type(emailSamples, 'Hi Sam,{Enter}{Enter}Thanks{Enter}---{Enter}Second')
 

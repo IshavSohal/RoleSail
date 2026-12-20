@@ -1,6 +1,7 @@
 import type {
   DashboardSettings,
   DiscoveryStatus,
+  DraftEdit,
   FollowupAction,
   JobsResponse,
   NotificationsResponse,
@@ -70,6 +71,9 @@ export const api = {
   resume: (format: 'txt' | 'tex') => request<ResumePayload>(`/api/resume?format=${format}`),
   saveResume: (filename: string, content: string, removeComments: boolean) => request<ResumePayload>('/api/resume', json('PUT', { filename, content, remove_comments: removeComments })),
   outreach: (jobUrl: string) => request<OutreachResponse>(`/api/outreach?job_url=${encodeURIComponent(jobUrl)}`),
+  saveOutreachDraft: (edit: DraftEdit) => request<{ updated: boolean }>('/api/outreach/draft', {
+    ...json('POST', edit), keepalive: true,
+  }),
   outreachAction: (action: string, body: unknown) => request<OutreachResponse | { batch: OutreachResponse['batch'] }>(`/api/outreach/${action}`, json('POST', body)),
   notifications: () => request<NotificationsResponse>('/api/notifications'),
   reviewFollowup: (body: {

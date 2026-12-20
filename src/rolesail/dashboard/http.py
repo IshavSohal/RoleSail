@@ -524,6 +524,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             "/api/tailoring/cancel",
             "/api/pipeline",
             "/api/outreach/prepare",
+            "/api/outreach/draft",
             "/api/outreach/preview",
             "/api/outreach/approve",
             "/api/outreach/gmail-drafts",
@@ -634,6 +635,16 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         identifier = batch["id"]
                     self.server.outreach_pool.submit(prepare_batch, identifier)
                     result = {"status": "queued", "id": identifier}
+                elif path == "/api/outreach/draft":
+                    from rolesail.outreach.repository import save_draft
+
+                    save_draft(
+                        payload.get("recipient_id", ""),
+                        payload.get("body_text"),
+                        subject=payload.get("subject"),
+                        followup=payload.get("followup", False),
+                    )
+                    result = {"updated": True}
                 elif path == "/api/outreach/preview":
                     result = {
                         "schedule": preview_batch_schedule(
@@ -724,7 +735,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/outreach/"):
-            if path in {"/api/outreach/preview", "/api/outreach/follow-up"}:
+            if path in {"/api/outreach/preview", "/api/outreach/follow-up", "/api/outreach/draft"}:
                 self._send_json(200, result)
             else:
                 self._send_json(202 if path == "/api/outreach/prepare" else 200, {"batch": result})

@@ -15,6 +15,7 @@ Three-tier extraction cascade (cheapest first):
 
 import logging
 import sqlite3
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -35,6 +36,10 @@ SKIP_DETAIL_SITES = {"glassdoor", "google", "Workopolis"}
 
 # Module-level proxy config (set from CLI or caller)
 _PROXY_CONFIG: dict | None = None
+
+# Streaming enrich calls run_enrichment repeatedly on one thread; reconcile and
+# incomplete-description resets only need to run once per that session.
+_enrich_session = threading.local()
 
 
 def set_proxy(proxy_str: str | None):
@@ -558,21 +563,14 @@ def stream_detail(
 
 # -- Public entry point ------------------------------------------------------
 
-def run_enrichment(limit: int = 100, workers: int = 3) -> dict:
-    """Main entry point for detail page enrichment.
+def _prepare_enrichment_session(conn: sqlite3.Connection, *, force: bool = False) -> bool:
+    """Run reconcile + incomplete resets once per enrich thread session.
 
-    Fetches pending jobs from the database (those without full_description),
-    resolves relative URLs, then runs the three-tier extraction cascade on
-    each detail page.
-
-    Args:
-        limit: Maximum number of jobs per site to process.
-        workers: Number of parallel threads for site batch processing. Default 3.
-
-    Returns:
-        Dict with stats: processed, ok, partial, error, tiers.
+    Returns True when prepare work ran on this call.
     """
-    conn = init_db()
+    if not force and getattr(_enrich_session, "prepared", False):
+        return False
+
     audit = reconcile_unscored_jobs(conn)
     if audit["rejected"]:
         log.info("Discovery title gate excludes %d pending job(s) from enrichment", audit["rejected"])
@@ -596,7 +594,39 @@ def run_enrichment(limit: int = 100, workers: int = 3) -> dict:
     if gc_jobs_reset_count:
         log.info("GC Jobs: requeued %d leave-site descriptions", gc_jobs_reset_count)
 
-    # URL resolution first
+    _enrich_session.prepared = True
+    return True
+
+
+def reset_enrichment_session() -> None:
+    """Clear the per-thread prepare gate (tests / new pipeline runs on reused threads)."""
+    _enrich_session.prepared = False
+
+
+def run_enrichment(
+    limit: int = 100,
+    workers: int = 3,
+    *,
+    force_prepare: bool = False,
+) -> dict:
+    """Main entry point for detail page enrichment.
+
+    Fetches pending jobs from the database (those without full_description),
+    resolves relative URLs, then runs the three-tier extraction cascade on
+    each detail page.
+
+    Args:
+        limit: Maximum number of jobs per site to process.
+        workers: Number of parallel threads for site batch processing. Default 3.
+        force_prepare: Re-run reconcile/resets even if this thread already prepared.
+
+    Returns:
+        Dict with stats: processed, ok, partial, error, tiers.
+    """
+    conn = init_db()
+    _prepare_enrichment_session(conn, force=force_prepare)
+
+    # URL resolution first (scoped to relative URLs; safe to repeat each pass)
     url_stats = resolve_all_urls(conn)
     log.info("URL resolution: %d resolved, %d absolute, %d failed",
              url_stats["resolved"], url_stats["already_absolute"], url_stats["failed"])

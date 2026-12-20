@@ -162,6 +162,11 @@ export interface NotificationsResponse {
   items: DashboardNotification[]
 }
 
+export type DraftEdit = { recipient_id: string; body_text: string } & (
+  | { followup: true }
+  | { followup?: false; subject: string }
+)
+
 export interface OutreachBatch {
   id: string
   status: string

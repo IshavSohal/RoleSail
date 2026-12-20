@@ -67,19 +67,38 @@ def normalize_application_url(application_url: str | None, job_url: str) -> str:
     return application_url
 
 
+_URL_RESOLVE_COMMIT_EVERY = 100
+
+
 def resolve_all_urls(conn: sqlite3.Connection) -> dict:
-    """Resolve all relative URLs in the database. Returns stats."""
-    rows = conn.execute("SELECT url, site FROM jobs").fetchall()
+    """Resolve relative job and application URLs. Returns stats.
+
+    Only selects rows that still need resolution so repeated streaming enrich
+    passes do not hold a write lock over the full jobs table. Commits in
+    chunks to bound transaction length under concurrent writers.
+    """
+    already_absolute = conn.execute(
+        "SELECT COUNT(*) FROM jobs WHERE url LIKE 'http%'"
+    ).fetchone()[0]
+
+    rows = conn.execute(
+        "SELECT url, site FROM jobs "
+        "WHERE url NOT LIKE 'http%'"
+    ).fetchall()
+
     resolved = 0
     failed = 0
-    already_absolute = 0
+    pending_writes = 0
+
+    def _commit_chunk() -> None:
+        nonlocal pending_writes
+        pending_writes += 1
+        if pending_writes >= _URL_RESOLVE_COMMIT_EVERY:
+            conn.commit()
+            pending_writes = 0
 
     for row in rows:
         url, site = row[0], row[1]
-        if url.startswith("http://") or url.startswith("https://"):
-            already_absolute += 1
-            continue
-
         new_url = resolve_url(url, site)
         if new_url and new_url != url:
             try:
@@ -88,6 +107,7 @@ def resolve_all_urls(conn: sqlite3.Connection) -> dict:
             except sqlite3.IntegrityError:
                 conn.execute("DELETE FROM jobs WHERE url = ?", (url,))
                 resolved += 1
+            _commit_chunk()
         else:
             failed += 1
 
@@ -104,8 +124,10 @@ def resolve_all_urls(conn: sqlite3.Connection) -> dict:
         if new_app and new_app != app_url:
             conn.execute("UPDATE jobs SET application_url = ? WHERE url = ?", (new_app, url))
             app_resolved += 1
+            _commit_chunk()
 
-    conn.commit()
+    if pending_writes:
+        conn.commit()
     return {"resolved": resolved, "failed": failed, "already_absolute": already_absolute,
             "app_resolved": app_resolved}
 

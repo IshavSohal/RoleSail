@@ -314,12 +314,10 @@ class _StageTracker:
             return dict(self._results)
 
 
-# SQL to count pending work for each stage
+# SQL to count pending work for each stage.
+# Enrich SQL is built lazily so it stays aligned with SKIP_DETAIL_SITES without
+# importing Playwright-backed enrichment modules at pipeline import time.
 _PENDING_SQL: dict[str, str] = {
-    "enrich": (
-        "SELECT COUNT(*) FROM jobs WHERE detail_scraped_at IS NULL "
-        "AND COALESCE(discovery_status, 'accepted') = 'accepted'"
-    ),
     "score":  (
         "SELECT COUNT(*) FROM jobs WHERE full_description IS NOT NULL AND fit_score IS NULL "
         "AND COALESCE(discovery_status, 'accepted') = 'accepted'"
@@ -344,11 +342,36 @@ _PENDING_SQL: dict[str, str] = {
 
 # How long to sleep between polling loops in streaming mode (seconds)
 _STREAM_POLL_INTERVAL = 10
+# Minimum pause after a pass that found pending work (prevents hot-spin)
+_STREAM_PASS_MIN_INTERVAL = 1.0
+
+
+def _enrich_pending_sql() -> str:
+    """Pending enrich count, excluding sites the detail scraper skips."""
+    from rolesail.enrichment.detail import SKIP_DETAIL_SITES
+
+    skip = " AND ".join(f"site != '{s}'" for s in sorted(SKIP_DETAIL_SITES))
+    return (
+        "SELECT COUNT(*) FROM jobs WHERE detail_scraped_at IS NULL "
+        "AND COALESCE(discovery_status, 'accepted') = 'accepted' "
+        f"AND {skip}"
+    )
+
+
+def _pending_sql(stage: str) -> str | None:
+    if stage == "enrich":
+        # Cache on the shared dict so tests and callers can read _PENDING_SQL["enrich"]
+        sql = _PENDING_SQL.get("enrich")
+        if not sql:
+            sql = _enrich_pending_sql()
+            _PENDING_SQL["enrich"] = sql
+        return sql
+    return _PENDING_SQL.get(stage)
 
 
 def _count_pending(stage: str, min_score: int = 7) -> int:
     """Count pending work items for a stage."""
-    sql = _PENDING_SQL.get(stage)
+    sql = _pending_sql(stage)
     if sql is None:
         return 0
     conn = get_connection()
@@ -386,6 +409,11 @@ def _run_stage_streaming(
     upstream = _UPSTREAM[stage]
     from rolesail.usage import update_run, usage_context
 
+    if stage == "enrich":
+        # New streaming stage thread / pipeline run — allow one prepare pass
+        from rolesail.enrichment.detail import reset_enrichment_session
+        reset_enrichment_session()
+
     if stage == "discover":
         # Discover runs once (its sub-scrapers already do their full crawl)
         try:
@@ -401,6 +429,8 @@ def _run_stage_streaming(
 
     # For downstream stages: loop until upstream done + no pending work
     passes = 0
+    error_streak = 0
+    stage_reported = False
     while not stop_event.is_set():
         # Wait for upstream to start producing work (first pass only)
         if passes == 0 and upstream and not tracker.is_done(upstream):
@@ -410,15 +440,36 @@ def _run_stage_streaming(
         pending = _count_pending(stage, min_score)
 
         if pending > 0:
+            failed = False
             try:
-                if run_id:
+                # Debounce pipeline_runs writes — only once per stage thread
+                if run_id and not stage_reported:
                     update_run(run_id, current_stage=stage)
+                    stage_reported = True
                 with usage_context(run_id, stage):
-                    runner(**kwargs)
+                    result = runner(**kwargs)
                 passes += 1
+                status = result.get("status", "ok") if isinstance(result, dict) else "ok"
+                if isinstance(status, str) and status.startswith("error"):
+                    failed = True
+                    log.error("Stage '%s' error (pass %d): %s", stage, passes, status)
             except Exception as e:
                 log.error("Stage '%s' error (pass %d): %s", stage, passes, e)
                 passes += 1
+                failed = True
+
+            if failed:
+                error_streak += 1
+                backoff = min(
+                    _STREAM_POLL_INTERVAL,
+                    _STREAM_PASS_MIN_INTERVAL * (2 ** (error_streak - 1)),
+                )
+            else:
+                error_streak = 0
+                backoff = _STREAM_PASS_MIN_INTERVAL
+
+            if stop_event.wait(timeout=backoff):
+                break
         else:
             # No work right now
             upstream_done = upstream is None or tracker.is_done(upstream)

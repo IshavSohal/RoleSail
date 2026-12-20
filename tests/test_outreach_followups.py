@@ -12,6 +12,7 @@ from rolesail.dashboard_data import load_dashboard_jobs, load_notifications
 from rolesail.database import init_db
 from rolesail.outreach import followups
 from rolesail.outreach.gmail import GmailFollowupClient
+from rolesail.outreach.repository import save_draft
 from rolesail.outreach.service import cancel_for_job, get_batch
 
 ACCOUNT = "user@gmail.com"
@@ -114,6 +115,18 @@ def prepare_ready(outreach):
     clock.now = INITIAL_SEND + timedelta(hours=48)
     followups.sync_followups(conn=conn, gmail=gmail)
     assert current(conn)["status"] == "ready"
+
+
+def test_save_followup_only_while_ready(outreach):
+    conn, _, gmail = outreach
+    prepare_ready(outreach)
+    save_draft("pat", "New reply", followup=True, conn=conn)
+    assert current(conn)["body_text"] == "New reply"
+    assert current(conn)["status"] == "ready"
+    assert not gmail.deliveries
+    review(conn, gmail, "skip")
+    with pytest.raises(RuntimeError):
+        save_draft("pat", "Late edit", followup=True, conn=conn)
 
 
 def review(conn, gmail, action):
@@ -386,7 +399,7 @@ def test_followup_schema_upgrade_preserves_existing_outreach(tmp_path):
     conn = init_db(path)
     conn.execute("DROP TABLE outreach_followups")
     conn.execute("DROP TABLE outreach_followup_accounts")
-    for column in ("gmail_thread_id", "gmail_message_id_header"):
+    for column in ("gmail_thread_id", "gmail_message_id_header", "draft_edited"):
         conn.execute(f"ALTER TABLE outreach_recipients DROP COLUMN {column}")
     conn.execute(
         "INSERT INTO outreach_recipients (id, batch_id, apollo_person_id, gmail_draft_id, apollo_message_id, "
@@ -397,6 +410,7 @@ def test_followup_schema_upgrade_preserves_existing_outreach(tmp_path):
     row = upgraded.execute("SELECT * FROM outreach_recipients WHERE id = 'old'").fetchone()
     assert row["gmail_draft_id"] == "original-draft"
     assert row["apollo_message_id"] == "apollo-id"
+    assert row["draft_edited"] == 0
     assert row["gmail_thread_id"] is None
     assert upgraded.execute("SELECT COUNT(*) FROM outreach_followups").fetchone()[0] == 0
 
