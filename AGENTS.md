@@ -36,6 +36,18 @@ Prefer cohesive feature or layer modules with explicit inputs and outputs. Avoid
 
 Follow established patterns deliberately, not mechanically. Architectural cleanup is welcome when it is necessary to make the requested change safe or understandable, but explain why it is needed and keep it proportional. Isolated legacy inconsistencies are not a mandate to reproduce them.
 
+## Resume tailoring
+
+Keep editorial judgment in the selection prompt and factual and layout checks in code. See [Tailor](README.md#tailor) for the current limits and workflow.
+
+- Use one global `bullet_ranking` across jobs and projects for both additions and removals. Rank by relevance and what each bullet adds. Prefer professional experience only to break a tie. Derive within-entry order and project order from that list and keep jobs newest first. Never silently fall back to processing all jobs before projects.
+- Apply the same standard to every bullet. Avoid separate reserve rankings, model-chosen draft counts, extra review calls for fifth or sixth bullets, and employer-specific quotas. Keep the existing display caps and one bullet per selected job. Allow projects to drop out entirely.
+- Validate unique source IDs and ownership. Preserve source wording and emphasis. Keep the selector and judge aligned so both allow reordering within an entry and reject moving evidence between entries.
+- Select relevant and complementary skills from the entire master resume and confirmed profile, including omitted work. Require evidence for named tools. Do not require a selected bullet citation. Enforce the two-line limit per category on the rendered PDF.
+- Use the compiled one-page PDF and `latex.PAGE_TARGET` (96% of usable height). The former 90% cutoff left room for relevant bullets. Remove the lowest-ranked removable bullet first. When below target, try additions in rank order, roll back overflow and try the next candidate. Never pad with unrelated content.
+- For sparse or unbalanced output, inspect the saved ranking, per-bullet decisions and measured layout before changing prompts or limits. Preserve these diagnostics. Test both trimming and adding content in `tests/test_latex_tailoring.py`. For fitting changes, verify a compiled PDF and distinguish replaying a supplied ranking from testing live model selection.
+- Preserve bounded retries for reasoning models that exhaust their output budget before returning text. Keep queue feedback recoverable on browser reload and retain the previous resume if re-tailoring fails or is cancelled.
+
 ## Configuration, errors, and observability
 
 - Use `logging.getLogger(__name__)` for diagnostics and failures. Rich/`print` output is for user-facing CLI or server lifecycle messages, not a replacement for logs in library code.
@@ -44,6 +56,8 @@ Follow established patterns deliberately, not mechanically. Architectural cleanu
 - Preserve idempotency where operations may be retried: database initialization/migrations, discovery upserts, imported-job enrichment, application claims, and outreach/draft actions are all restartable workflows.
 
 ## Documentation
+
+Update `AGENTS.md` in the same task whenever the user and agent agree on a new standing rule or discover a verified, reusable lesson that would help future agents avoid a mistake. Put the guidance in the relevant section, explain the failure it prevents, and revise or remove superseded advice. Keep it concise and omit one-off preferences, unverified theories, personal data and session history.
 
 Document public contracts, non-obvious behavior, invariants, compatibility constraints, and the reason for consequential decisions. Use the repository's concise Python docstring style and TypeScript naming conventions. Comments should explain why a guard, state transition, or workaround exists—not narrate the next line. Do not add boilerplate docstrings to trivial private helpers or restate types in prose.
 
